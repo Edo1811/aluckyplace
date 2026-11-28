@@ -109,7 +109,8 @@ function detectNearMiss(reels) {
 }
 
 async function spin(userId, betAmount) {
-  betAmount = Math.floor(betAmount);
+  betAmount = Math.floor(Number(betAmount));
+  if (!Number.isSafeInteger(betAmount)) throw new Error('Invalid bet amount');
   if (betAmount < 10) throw new Error('Minimum bet is 10 CC');
 
   const { seed, hash } = generateSeed();
