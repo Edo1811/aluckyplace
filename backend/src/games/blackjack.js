@@ -121,7 +121,7 @@ function registerBlackjackHandlers(io, socket) {
     if (!socket.user) return;
     const userId = socket.user.userId;
     bet = Math.floor(Number(bet));
-    if (!Number.isFinite(bet) || bet < 10) return socket.emit('blackjack:error', { message: 'Minimum bet is 10 CC' });
+    if (!Number.isSafeInteger(bet) || bet < 10) return socket.emit('blackjack:error', { message: 'Minimum bet is 10 CC' });
     if (activeGames.has(userId)) {
       // Unfinished hand from before a page leave — resume it.
       const g = activeGames.get(userId);
