@@ -16,6 +16,9 @@
 const { query } = require('../db');
 const { v4: uuidv4 } = require('uuid');
 const mm = require('./matchmaking');
+const { allow } = require('../util/throttle');
+const notifications = require('../notifications');
+const GAME_NAMES = { coinflip: 'Coinflip', rps: 'Rock Paper Scissors', uno: 'Uno', highlow: 'Higher or Lower', duels: 'Duels' };
 
 // Client-facing game ids (used for navigation) → engine ids (used by startGame).
 // Higher-or-Lower is 'highlow' on the client but 'higherlow' in the engine.
@@ -55,10 +58,12 @@ function registerFriendlyHandlers(io, socket) {
   // ── challenge ────────────────────────────────────────────────────────────
   socket.on('friendly:challenge', async ({ opponent_id, game, bet } = {}) => {
     try {
+      if (!allow(socket, 'challenge', { gapMs: 5000, max: 6, windowMs: 60000 }))
+        return socket.emit('friendly:error', { message: 'Wait a few seconds before challenging again' });
       bet = Math.floor(Number(bet));
       if (!CLIENT_GAMES.has(game)) return socket.emit('friendly:error', { message: 'Pick a valid game' });
       if (!opponent_id || opponent_id === meId) return socket.emit('friendly:error', { message: 'Invalid opponent' });
-      if (!Number.isFinite(bet) || bet < 10) return socket.emit('friendly:error', { message: 'Minimum bet is 10 CC' });
+      if (!Number.isSafeInteger(bet) || bet < 10) return socket.emit('friendly:error', { message: 'Minimum bet is 10 CC' });
       if (mm.isBusy(meId) || mm.isBusy(opponent_id)) return socket.emit('friendly:error', { message: 'One of you is already in a match' });
       if (!(await sameUnlockedGuild(meId, opponent_id))) return socket.emit('friendly:error', { message: 'You must be in the same unlocked guild' });
 
@@ -78,6 +83,13 @@ function registerFriendlyHandlers(io, socket) {
       challenges.set(challengeId, { fromId: meId, fromName: meName, toId: opponent_id, game, bet, timer });
 
       oppSocket.emit('friendly:invite', { challenge_id: challengeId, from_username: meName, game, bet });
+      // also lands in their inbox; Accept/Decline there works until the challenge expires
+      notifications.notify(opponent_id, {
+        type: 'invite',
+        title: `${meName} challenges you`,
+        text: `${GAME_NAMES[game] || game} for ${bet.toLocaleString('en-US')} CC`,
+        data: { challenge_id: challengeId, game, bet, from: meName, expires_at: Date.now() + CHALLENGE_TTL },
+      });
       socket.emit('friendly:sent', { challenge_id: challengeId, game, bet, opponent: opp.username });
     } catch (e) {
       console.error('[friendly:challenge]', e.message);
