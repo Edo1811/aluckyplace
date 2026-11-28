@@ -28,10 +28,11 @@ module.exports = function makeGuildRouter(io) {
   const { query, getClient } = require('../db');
   const { redis } = require('../redis');
   const { unlockAchievement, bumpChallengeProgress } = require('../progression');
+  const notifications = require('../notifications');
 
-  const notify = (userId, payload) => {
-    try { io.to(`user:${userId}`).emit('notification', payload); } catch { /* noop */ }
-  };
+  // Saved to the player's inbox (bell on the home page) and pushed live.
+  const notify = (userId, { type, title, text, ...rest }) =>
+    notifications.notify(userId, { type: type === 'donation' ? 'donation' : 'guild', title, text, data: rest });
   const pct = (fund) => Math.min(100, Math.round((Number(fund) / FUND_GOAL) * 100));
 
   async function getMyGuild(userId) {
@@ -95,7 +96,7 @@ module.exports = function makeGuildRouter(io) {
       const g = gr.rows[0];
 
       const mr = await query(
-        `SELECT gm.user_id, gm.joined_at, gm.donations_recv_today, gm.last_donation_reset,
+        `SELECT gm.user_id, gm.joined_at, gm.donations_recv_today, gm.last_donation_reset, (gm.last_donation_reset < CURRENT_DATE) AS donation_stale,
                 u.username, u.cc_balance,
                 COALESCE(json_agg(json_build_object(
                   'category', cc.category, 'rarity', cc.rarity, 'preview_key', cc.preview_key
@@ -130,7 +131,7 @@ module.exports = function makeGuildRouter(io) {
         cc_balance: Number(m.cc_balance),
         cosmetics: m.cosmetics,
         joined_at: m.joined_at,
-        donations_today: String(m.last_donation_reset).slice(0, 10) < today ? 0 : m.donations_recv_today,
+        donations_today: m.donation_stale ? 0 : m.donations_recv_today,
         is_owner: m.user_id === g.owner_id,
         online: onlineSet.has(m.user_id),
       }));
@@ -376,7 +377,7 @@ module.exports = function makeGuildRouter(io) {
   router.post('/guilds/:id/contribute', requireAuth, async (req, res) => {
     const guildId = req.params.id;
     const amount = Math.floor(Number(req.body?.amount));
-    if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: 'Invalid amount' });
+    if (!Number.isSafeInteger(amount) || amount <= 0) return res.status(400).json({ error: 'Invalid amount' });
 
     const client = await getClient();
     try {
@@ -432,7 +433,7 @@ module.exports = function makeGuildRouter(io) {
 
     if (!receiverId) return res.status(400).json({ error: 'Recipient required' });
     if (receiverId === senderId) return res.status(400).json({ error: 'Cannot donate to yourself' });
-    if (!Number.isFinite(gross) || gross <= 0) return res.status(400).json({ error: 'Invalid amount' });
+    if (!Number.isSafeInteger(gross) || gross <= 0) return res.status(400).json({ error: 'Invalid amount' });
 
     const client = await getClient();
     try {
@@ -443,12 +444,12 @@ module.exports = function makeGuildRouter(io) {
       if (!gr.rows[0].unlocked) { await client.query('ROLLBACK'); return res.status(403).json({ error: 'Guild is not unlocked yet' }); }
 
       const sender = await client.query(
-        `SELECT donations_sent_today, donations_recv_today, last_donation_reset
+        `SELECT donations_sent_today, donations_recv_today, (last_donation_reset < CURRENT_DATE) AS stale
          FROM guild_members WHERE guild_id = $1 AND user_id = $2 FOR UPDATE`,
         [guildId, senderId]
       );
       const receiver = await client.query(
-        `SELECT donations_sent_today, donations_recv_today, last_donation_reset
+        `SELECT donations_sent_today, donations_recv_today, (last_donation_reset < CURRENT_DATE) AS stale
          FROM guild_members WHERE guild_id = $1 AND user_id = $2 FOR UPDATE`,
         [guildId, receiverId]
       );
@@ -457,10 +458,12 @@ module.exports = function makeGuildRouter(io) {
         return res.status(400).json({ error: 'Both players must be in this guild' });
       }
 
-      // Lazy daily reset: if last_donation_reset < today, both counters are 0.
+      // Lazy daily reset: if last_donation_reset is before today, both counters are 0.
+      // (Compared in Postgres — pg hands DATE columns back as JS Dates, and the old
+      // string comparison of those never came out "stale", so limits never reset.)
       const today = new Date().toISOString().slice(0, 10);
-      const sStale = String(sender.rows[0].last_donation_reset).slice(0, 10) < today;
-      const rStale = String(receiver.rows[0].last_donation_reset).slice(0, 10) < today;
+      const sStale = sender.rows[0].stale === true;
+      const rStale = receiver.rows[0].stale === true;
       const senderSent = sStale ? 0 : sender.rows[0].donations_sent_today;
       const senderRecv = sStale ? 0 : sender.rows[0].donations_recv_today;
       const recvSent   = rStale ? 0 : receiver.rows[0].donations_sent_today;
