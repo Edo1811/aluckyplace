@@ -12,8 +12,10 @@ function calcPayout(direction, threshold) {
 }
 
 async function roll(userId, betAmount, direction, threshold) {
-  betAmount  = Math.floor(betAmount);
-  threshold  = Math.floor(threshold);
+  betAmount  = Math.floor(Number(betAmount));
+  threshold  = Math.floor(Number(threshold));
+  if (!Number.isSafeInteger(betAmount)) throw new Error('Invalid bet amount');
+  if (!Number.isSafeInteger(threshold)) throw new Error('Invalid threshold');
   direction  = direction === 'under' ? 'under' : 'over';
 
   if (betAmount < 10) throw new Error('Minimum bet is 10 CC');
