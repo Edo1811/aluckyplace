@@ -204,7 +204,7 @@ function registerCrashHandlers(io, socket) {
     const userId   = socket.user.userId;
     const username = socket.user.username;
     const bet      = Math.floor(Number(amount));
-    if (!Number.isFinite(bet) || bet < 10) return socket.emit('crash:error', { message: 'Minimum bet is 10 CC' });
+    if (!Number.isSafeInteger(bet) || bet < 10) return socket.emit('crash:error', { message: 'Minimum bet is 10 CC' });
     if (gameState.bets[userId]) return socket.emit('crash:error', { message: 'Already bet this round' });
     let autoCashout = null;
     if (auto_cashout !== undefined && auto_cashout !== null && auto_cashout !== '') {
