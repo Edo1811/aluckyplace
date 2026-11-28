@@ -315,6 +315,7 @@ function bindSocket() {
       if (document.fonts) document.fonts.ready.then(() => { if ($('msgs')) $('msgs').scrollTop = 1e6; });
     },
     'guild:chat:message': (m) => push(m),
+    'guild:chat:error': ({ message }) => toast(message || 'Message not sent', 'amber'),
     'guild:fund:update': ({ guild_id, fund_balance, unlocked }) => {
       if (!G || guild_id !== G.id) return;
       const was = G.unlocked; G.fund_balance = fund_balance; G.unlocked = unlocked;
