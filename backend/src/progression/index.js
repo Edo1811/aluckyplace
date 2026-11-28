@@ -92,11 +92,23 @@ const CHALLENGES_META = {
 // Idempotent — safe to call on every qualifying action, "first time" logic
 // falls out of ON CONFLICT DO NOTHING for free.
 async function unlockAchievement(client, userId, achievementId) {
-  await client.query(
+  const r = await client.query(
     `INSERT INTO achievements (user_id, achievement_id) VALUES ($1, $2)
      ON CONFLICT DO NOTHING`,
     [userId, achievementId]
   );
+  // First time only: drop it in the player's inbox (same transaction).
+  if (r.rowCount === 1) {
+    const meta = ACHIEVEMENTS_META[achievementId];
+    if (meta) {
+      await require('../notifications').notify(userId, {
+        type: 'achievement',
+        title: `Achievement unlocked: ${meta.name}`,
+        text: meta.description,
+        data: { achievement_id: achievementId, emoji: meta.emoji },
+      }, client);
+    }
+  }
 }
 
 // progress only ever moves up; completed_at is set once and never cleared,
