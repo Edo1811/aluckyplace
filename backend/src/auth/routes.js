@@ -4,23 +4,47 @@ const jwt     = require('jsonwebtoken');
 const { v4: uuidv4 } = require('uuid');
 const { query } = require('../db');
 const { requireAuth } = require('./middleware');
+const limit = require('./rateLimit');
 
 const SALT_ROUNDS = 12;
 const JWT_EXPIRY  = '7d';
 
+// New usernames: letters, numbers and underscores only. They end up in other
+// players' UIs everywhere, so nothing that could be read as HTML gets in.
+const USERNAME_RE = /^[A-Za-z0-9_]{3,20}$/;
+const EMAIL_RE    = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
+const MIN_PASSWORD = 8;
+
+const MIN15 = 15 * 60 * 1000, HOUR = 60 * 60 * 1000;
+const LOGIN_FAILS_PER_NAME = 10;   // wrong passwords for one account per 15 min
+const LOGIN_TRIES_PER_IP   = 30;   // login attempts from one IP per 15 min
+const SIGNUPS_PER_IP       = 5;    // new accounts from one IP per hour
+
+const tooMany = (res, key, windowMs) => {
+  const s = limit.retryAfter(key, windowMs);
+  res.set('Retry-After', String(s));
+  return res.status(429).json({ error: `Too many attempts. Try again in ${Math.ceil(s / 60)} min.` });
+};
+
 // ── POST /auth/register ───────────────────────────────────────────────────────
 router.post('/register', async (req, res) => {
   try {
-    const { username, email, password } = req.body;
+    const ipKey = `signup:${limit.clientIp(req)}`;
+    if (limit.count(ipKey, HOUR) >= SIGNUPS_PER_IP) return tooMany(res, ipKey, HOUR);
 
-    if (!username || !email || !password)
+    const { username, email, password } = req.body || {};
+
+    if (typeof username !== 'string' || typeof email !== 'string' || typeof password !== 'string' || !username || !email || !password)
       return res.status(400).json({ error: 'username, email and password are required' });
 
-    if (username.length < 3 || username.length > 32)
-      return res.status(400).json({ error: 'Username must be 3–32 characters' });
+    if (!USERNAME_RE.test(username))
+      return res.status(400).json({ error: 'Username must be 3–20 characters: letters, numbers and _ only' });
 
-    if (password.length < 6)
-      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    if (email.length > 254 || !EMAIL_RE.test(email))
+      return res.status(400).json({ error: 'That email doesn\'t look right' });
+
+    if (password.length < MIN_PASSWORD || password.length > 200)
+      return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD} characters` });
 
     const existing = await query(
       'SELECT id FROM users WHERE username = $1 OR email = $2',
@@ -39,6 +63,7 @@ router.post('/register', async (req, res) => {
     );
 
     const user = result.rows[0];
+    limit.hit(ipKey, HOUR);
 
     // Seed provably fair nonce row for this user
     await query(
@@ -71,24 +96,34 @@ router.post('/register', async (req, res) => {
 // ── POST /auth/login ──────────────────────────────────────────────────────────
 router.post('/login', async (req, res) => {
   try {
-    const { username, password } = req.body;
+    const { username, password } = req.body || {};
 
-    if (!username || !password)
+    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password)
       return res.status(400).json({ error: 'username and password are required' });
+
+    // Two limits: per IP (spraying many accounts) and per account (guessing one password).
+    const ipKey = `login:${limit.clientIp(req)}`, nameKey = `loginfail:${username.toLowerCase()}`;
+    if (limit.hit(ipKey, MIN15) > LOGIN_TRIES_PER_IP) return tooMany(res, ipKey, MIN15);
+    if (limit.count(nameKey, MIN15) >= LOGIN_FAILS_PER_NAME) return tooMany(res, nameKey, MIN15);
 
     const result = await query(
       'SELECT id, username, password_hash, cc_balance, a_balance, is_admin, banned_at, ban_reason FROM users WHERE username = $1',
       [username]
     );
 
-    if (result.rows.length === 0)
+    if (result.rows.length === 0) {
+      limit.hit(nameKey, MIN15);
       return res.status(401).json({ error: 'Invalid username or password' });
+    }
 
     const user = result.rows[0];
     const valid = await bcrypt.compare(password, user.password_hash);
 
-    if (!valid)
+    if (!valid) {
+      limit.hit(nameKey, MIN15);
       return res.status(401).json({ error: 'Invalid username or password' });
+    }
+    limit.reset(nameKey);
 
     if (user.banned_at)
       return res.status(403).json({ error: user.ban_reason ? `This account is banned: ${user.ban_reason}` : 'This account is banned' });
