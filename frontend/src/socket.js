@@ -1,5 +1,6 @@
 import { io } from 'socket.io-client';
 import { updateBalance } from './store.js';
+import { esc } from './ui/core.js';
 
 const socket = io(import.meta.env.VITE_API_URL || '/', {
   autoConnect: true,
@@ -69,6 +70,7 @@ const GAME_LABEL = { coinflip: 'Coinflip', rps: 'Rock Paper Scissors', uno: 'Uno
 
 // Generic notifications from the server (donations, guild approvals, etc.)
 socket.on('notification', (payload = {}) => {
+  if (payload.type === 'invite') return;   // the challenge popup already covers it
   const text = payload.title ? `${payload.title}${payload.text ? ' — ' + payload.text : ''}` : (payload.text || 'Notification');
   globalToast(text, payload.type === 'donation' ? 'gold' : 'green');
 });
@@ -79,14 +81,14 @@ function closeInvite() { if (inviteEl) { inviteEl.remove(); inviteEl = null; } }
 
 socket.on('friendly:invite', ({ challenge_id, from_username, game, bet }) => {
   closeInvite();
-  const label = GAME_LABEL[game] || game;
+  const label = esc(GAME_LABEL[game] || game);
   inviteEl = document.createElement('div');
   inviteEl.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:4200;display:flex;align-items:center;justify-content:center;font-family:\'Playfair Display\',Georgia,serif';
   inviteEl.innerHTML = `
     <div style="background:#111;border:1px solid rgba(16,185,129,.25);border-radius:16px;width:320px;padding:24px;text-align:center">
       <div style="font-size:34px;margin-bottom:6px">⚔️</div>
       <div style="font-size:17px;font-weight:700;color:#fff;margin-bottom:4px">Guild Challenge</div>
-      <div style="font-size:13px;color:rgba(255,255,255,.55);line-height:1.6;margin-bottom:16px"><b style="color:#10b981">${from_username}</b> challenges you to<br><b style="color:#fff">${label}</b> for <b style="color:#D4AF37">${Number(bet).toLocaleString()} CC</b></div>
+      <div style="font-size:13px;color:rgba(255,255,255,.55);line-height:1.6;margin-bottom:16px"><b style="color:#10b981">${esc(from_username)}</b> challenges you to<br><b style="color:#fff">${label}</b> for <b style="color:#D4AF37">${(Number(bet) || 0).toLocaleString()} CC</b></div>
       <div style="display:flex;gap:8px">
         <button id="fi-decline" style="flex:1;padding:11px;border-radius:9px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);color:rgba(255,255,255,.55);font-family:inherit;font-size:13px;cursor:pointer">Decline</button>
         <button id="fi-accept" style="flex:1;padding:11px;border-radius:9px;background:#10b981;border:none;color:#fff;font-weight:700;font-family:inherit;font-size:13px;cursor:pointer">Accept</button>
