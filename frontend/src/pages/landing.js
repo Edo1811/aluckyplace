@@ -173,7 +173,7 @@ function bindForm() {
   const checkUser = (show) => {
     const v = $('user').value.trim();
     if (!v) { if (show) bad('fUser', 'Enter a username'); return false; }
-    if (mode === 'up' && (v.length < 3 || v.length > 32)) { if (show) bad('fUser', 'Username must be 3–32 characters'); return false; }
+    if (mode === 'up' && !/^[A-Za-z0-9_]{3,20}$/.test(v)) { if (show) bad('fUser', '3–20 characters: letters, numbers and _ only'); return false; }
     good('fUser'); return true;
   };
   const checkMail = (show) => {
@@ -187,7 +187,7 @@ function bindForm() {
     const cols = ['#ef4444', '#f59e0b', '#84cc16', '#10b981'];
     $('str').querySelectorAll('i').forEach((i, k) => { i.style.background = k < sc ? cols[Math.max(0, sc - 1)] : ''; });
     if (!v) { if (show) bad('fPass', 'Enter your password'); return false; }
-    if (mode === 'up' && v.length < 6) { if (show) bad('fPass', 'At least 6 characters'); return false; }
+    if (mode === 'up' && v.length < 8) { if (show) bad('fPass', 'At least 8 characters'); return false; }
     $('fPass').classList.remove('bad'); return true;
   };
   $('user').addEventListener('input', () => checkUser(false));
@@ -217,6 +217,7 @@ function bindForm() {
     } catch (err) {
       const msg = err.message || 'Something went wrong';
       if (err.status === 409) bad('fUser', msg);
+      else if (err.status === 429) $('formerr').textContent = msg;
       else if (err.status === 401) bad('fPass', 'Wrong username or password');
       else $('formerr').textContent = msg;
     } finally {
