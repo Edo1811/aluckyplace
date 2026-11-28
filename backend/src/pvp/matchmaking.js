@@ -16,7 +16,9 @@ function getBracket(cc) {
 }
 
 function capBet(amount, opponentBalance) {
-  return Math.min(Math.floor(amount), Math.floor(opponentBalance * 0.35));
+  const bet = Math.floor(Number(amount));
+  if (!Number.isSafeInteger(bet) || bet < 0) return 0;
+  return Math.min(bet, Math.floor(opponentBalance * 0.35));
 }
 
 // In-memory match state: matchId -> matchData
