@@ -11,7 +11,8 @@
 const router = require('express').Router();
 const { query, getClient } = require('../db');
 const { requireAuth } = require('../auth/middleware');
-const { openPack } = require('./packs');
+const { openPack, recentPulls } = require('./packs');
+const notifications = require('../notifications');
 
 const HOUSE_MARKUP = 1.15; // 15% house cut, added on top of the seller's listed price
 
@@ -62,7 +63,7 @@ router.post('/listings', requireAuth, async (req, res) => {
     let { user_cosmetic_id, price_a } = req.body;
     price_a = Math.floor(Number(price_a));
 
-    if (!user_cosmetic_id || !price_a || price_a <= 0)
+    if (!user_cosmetic_id || !Number.isSafeInteger(price_a) || price_a <= 0 || price_a > 10000000)
       return res.status(400).json({ error: 'user_cosmetic_id and a positive price_a are required' });
 
     const owned = await query(
@@ -74,12 +75,27 @@ router.post('/listings', requireAuth, async (req, res) => {
 
     const cosmetic_id = owned.rows[0].cosmetic_id;
 
-    const result = await query(
-      `INSERT INTO shop_listings (seller_id, cosmetic_id, user_cosmetic_id, price_a)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, price_a, listed_at`,
-      [userId, cosmetic_id, user_cosmetic_id, price_a]
+    // One live listing per item. Without this the same cosmetic could be listed
+    // (and sold) several times over. The partial unique index backs this up.
+    const already = await query(
+      `SELECT 1 FROM shop_listings WHERE user_cosmetic_id = $1 AND sold_at IS NULL`,
+      [user_cosmetic_id]
     );
+    if (already.rows.length)
+      return res.status(409).json({ error: 'That item is already listed' });
+
+    let result;
+    try {
+      result = await query(
+        `INSERT INTO shop_listings (seller_id, cosmetic_id, user_cosmetic_id, price_a)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, price_a, listed_at`,
+        [userId, cosmetic_id, user_cosmetic_id, price_a]
+      );
+    } catch (e) {
+      if (e.code === '23505') return res.status(409).json({ error: 'That item is already listed' });
+      throw e;
+    }
 
     return res.status(201).json({ listing: result.rows[0] });
   } catch (err) {
@@ -146,15 +162,31 @@ router.post('/listings/:id/buy', requireAuth, async (req, res) => {
       [buyerId, listing.id]
     );
 
-    // Transfer the actual owned instance to the buyer
-    await client.query(
+    // Transfer the actual owned instance to the buyer — but only if the seller
+    // still owns it. If not, the listing is stale: refund by rolling back.
+    const moved = await client.query(
       `UPDATE user_cosmetics
        SET user_id = $1, is_equipped = FALSE, source = 'purchase', acquired_at = NOW()
-       WHERE id = $2`,
-      [buyerId, listing.user_cosmetic_id]
+       WHERE id = $2 AND user_id = $3`,
+      [buyerId, listing.user_cosmetic_id, listing.seller_id]
     );
+    if (moved.rowCount !== 1) {
+      await client.query('ROLLBACK');
+      await query(`DELETE FROM shop_listings WHERE id = $1 AND sold_at IS NULL`, [listing.id]).catch(() => {});
+      return res.status(409).json({ error: 'This item is no longer available' });
+    }
 
     await client.query('COMMIT');
+
+    // tell the seller
+    query(`SELECT name FROM cosmetics_catalog WHERE id = $1`, [listing.cosmetic_id])
+      .then((c) => notifications.notify(listing.seller_id, {
+        type: 'sale',
+        title: `Your ${c.rows[0]?.name || 'item'} sold`,
+        text: `${req.user.username} bought it · +${Number(listing.price_a).toLocaleString('en-US')} A to you`,
+        data: { cosmetic_id: listing.cosmetic_id, price_a: listing.price_a },
+      }))
+      .catch(() => {});
 
     return res.json({
       ok: true,
@@ -208,6 +240,13 @@ router.get('/catalog', requireAuth, async (_req, res) => {
     console.error('[shop/catalog]', err.message);
     return res.status(500).json({ error: 'Internal server error' });
   }
+});
+
+// ── GET /shop/packs/recent ────────────────────────────────────────────────────
+// Best pull of the last 7 days per pack — the "X pulled Y from this" line.
+router.get('/packs/recent', requireAuth, async (_req, res) => {
+  try { return res.json({ pulls: await recentPulls() }); }
+  catch (err) { console.error('[shop/packs/recent]', err.message); return res.json({ pulls: {} }); }
 });
 
 // ── POST /shop/packs/open ─────────────────────────────────────────────────────
