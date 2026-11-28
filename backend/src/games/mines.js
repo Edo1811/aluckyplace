@@ -29,7 +29,7 @@ function registerMinesHandlers(io, socket) {
     if (!socket.user) return;
     const userId = socket.user.userId;
     bet = Math.floor(Number(bet));
-    if (!Number.isFinite(bet) || bet < 10) return socket.emit('mines:error', { message: 'Minimum bet is 10 CC' });
+    if (!Number.isSafeInteger(bet) || bet < 10) return socket.emit('mines:error', { message: 'Minimum bet is 10 CC' });
     if (activeGames.has(userId)) {
       // Player left mid-round (navigated away / refreshed) — hand the board back instead of locking them out.
       const g = activeGames.get(userId);
