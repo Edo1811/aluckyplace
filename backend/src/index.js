@@ -20,6 +20,8 @@ const shopRoutes    = require('./shop/listings');
 const cosmeticRoutes = require('./shop/cosmetics');
 const progressionRoutes = require('./progression/routes');
 const profileRoutes = require('./profile/routes');
+const notificationRoutes = require('./notifications/routes');
+const notifications = require('./notifications');
 
 // ── Socket handlers ───────────────────────────────────────────────────────────
 const registerCrashHandlers     = require('./games/crash');
@@ -59,6 +61,7 @@ const allowedOrigins = (origin, callback) => {
 const io = new Server(server, {
   cors: { origin: allowedOrigins, credentials: true },
 });
+notifications.setIo(io);
 
 app.use(helmet());
 app.use(cors({ origin: allowedOrigins, credentials: true }));
@@ -76,6 +79,7 @@ app.use('/shop',    shopRoutes);
 app.use('/cosmetics', cosmeticRoutes);
 app.use(progressionRoutes);
 app.use('/profile', profileRoutes);
+app.use('/notifications', notificationRoutes);
 app.use('/admin',   require('./admin/routes')(io));
 
 // ── Socket.io ─────────────────────────────────────────────────────────────────
@@ -159,6 +163,14 @@ async function ensureSchema() {
       created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`);
     await query(`CREATE INDEX IF NOT EXISTS idx_admin_log_created ON admin_log (created_at DESC)`);
+    // marketplace: one live listing per item, and no listings for items the seller no longer owns
+    await query(`DELETE FROM shop_listings l USING user_cosmetics uc
+                 WHERE l.sold_at IS NULL AND uc.id = l.user_cosmetic_id AND uc.user_id <> l.seller_id`);
+    await query(`DELETE FROM shop_listings a USING shop_listings b
+                 WHERE a.sold_at IS NULL AND b.sold_at IS NULL AND a.user_cosmetic_id = b.user_cosmetic_id AND a.listed_at > b.listed_at`);
+    await query(`DELETE FROM shop_listings a USING shop_listings b
+                 WHERE a.sold_at IS NULL AND b.sold_at IS NULL AND a.user_cosmetic_id = b.user_cosmetic_id AND a.listed_at = b.listed_at AND a.id > b.id`);
+    await query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_shop_listings_live ON shop_listings (user_cosmetic_id) WHERE sold_at IS NULL`);
     // slots warmth overrides (see migrations/005_slots_mood_override.sql)
     await query(`CREATE TABLE IF NOT EXISTS slots_mood_overrides (
       date   VARCHAR(10) PRIMARY KEY,
@@ -172,6 +184,16 @@ async function ensureSchema() {
       await query(`UPDATE users SET is_admin = (username = ANY($1::text[])) WHERE is_admin <> (username = ANY($1::text[]))`, [admins]);
       console.log(`[admin] admins: ${admins.join(', ') || '(none)'}`);
     }
+    await notifications.ensureSchema();
+    await query(`CREATE TABLE IF NOT EXISTS pack_pulls (
+      id          BIGSERIAL   PRIMARY KEY,
+      user_id     UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      pack_type   VARCHAR(20) NOT NULL,
+      cosmetic_id UUID        NOT NULL REFERENCES cosmetics_catalog(id) ON DELETE CASCADE,
+      rarity      VARCHAR(12) NOT NULL,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`);
+    await query(`CREATE INDEX IF NOT EXISTS idx_pack_pulls_recent ON pack_pulls (pack_type, created_at DESC)`);
     console.log('[DB] Schema up to date ✓');
   } catch (err) { console.error('[DB] Schema upgrade failed:', err.message); }
   // cosmetics round 2 catalog rows (see migrations/006_cosmetics_round2.sql).
@@ -196,6 +218,7 @@ ensureSchema().then(() => server.listen(PORT, async () => {
   // ── Phase 8 cron jobs ─────────────────────────────────────────────────────
   require('./jobs/weekly-badge').start();
   require('./jobs/hos-cleanup').start();
+  notifications.start();
 }));
 
 module.exports = { app, io };
