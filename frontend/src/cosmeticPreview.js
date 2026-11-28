@@ -32,6 +32,8 @@
 
 import { isCanvasFrame, frameLayersHTML, fxPreviewHTML, backdropPreviewHTML } from './cosmeticFx.js';
 
+const escHtml = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
 const RARITY_COLORS = {
   Common:    '#9ca3af',
   Rare:      '#3b82f6',
@@ -383,7 +385,7 @@ export function renderCosmeticPreview(item) {
   if (item.category === 'status_title') {
     return {
       boxStyle: `background:${rarityCol}14;`,
-      innerHTML: `<span style="font-size:13px;font-style:italic;font-weight:700;color:${rarityCol};text-shadow:${glowStyle(rarityCol, item.rarity)};text-align:center;padding:0 6px">"${item.name}"</span>`,
+      innerHTML: `<span style="font-size:13px;font-style:italic;font-weight:700;color:${rarityCol};text-shadow:${glowStyle(rarityCol, item.rarity)};text-align:center;padding:0 6px">"${escHtml(item.name)}"</span>`,
     };
   }
 
@@ -609,3 +611,38 @@ export const CATEGORY_LABELS = {
 };
 
 export { RARITY_COLORS };
+
+// ---------------------------------------------------------------------
+// Aura light (the AURA update)
+// ---------------------------------------------------------------------
+// The colour and strength of the light that shines behind a player on the
+// home page, the leaderboard and their aura screen — taken from what they
+// actually have equipped:
+//   1. Name Aura  → its real colour (flicker / prismatic / flame carry over)
+//   2. Name Color → its swatch
+//   3. Avatar Frame → the frame's colour
+//   4. nothing → a dim, plain light
+// Rarer cosmetics burn brighter.
+const AURA_POWER = { Common: 0.5, Rare: 0.68, Epic: 0.84, Legendary: 1, Exotic: 1.15 };
+const hexToRgb = (h) => {
+  const n = parseInt(String(h).replace('#', '').slice(0, 6), 16);
+  return Number.isFinite(n) ? [(n >> 16) & 255, (n >> 8) & 255, n & 255] : [235, 228, 210];
+};
+/**
+ * @param {Object|Array|null} equipped  equipped map {category: item} or array of items
+ * @returns {{rgb:number[], power:number, prism:boolean, flicker:boolean}}
+ */
+export function auraLight(equipped) {
+  let eq = equipped || {};
+  if (Array.isArray(eq)) { const m = {}; eq.forEach((c) => { if (c && c.category) m[c.category] = c; }); eq = m; }
+  const pick = eq.name_aura || eq.name_color || eq.avatar_frame;
+  if (!pick) return { rgb: [235, 228, 210], power: 0.38, prism: false, flicker: false };
+  const v = VISUALS[pick.preview_key] || {};
+  const hex = v.color || RARITY_COLORS[pick.rarity] || '#e5e7eb';
+  return {
+    rgb: hexToRgb(hex),
+    power: AURA_POWER[pick.rarity] || 0.6,
+    prism: !!v.prismatic,
+    flicker: !!(v.flicker || v.flame),
+  };
+}
