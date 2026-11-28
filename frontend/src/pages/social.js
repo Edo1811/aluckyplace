@@ -2,8 +2,10 @@ import { api } from '../api.js';
 import { store } from '../store.js';
 import {
   $, fmt, esc, timeAgo, toast, dockHTML, bindNav, balanceHTML, bindBalance,
-  playerFrame, playerName, playerBadge, sheetHTML, openSheet, closeSheets,
+  playerFrame, playerName, playerBadge, sheetHTML, openSheet, closeSheets, equippedMap, onLeave,
 } from '../ui/core.js';
+import { auraLight } from '../cosmeticPreview.js';
+import { createAuraScene } from '../ui/auraScene.js';
 import { gameName } from '../ui/games-meta.js';
 import { guildIcon } from './guild.js';
 
@@ -86,6 +88,55 @@ const STYLE = `
 .switch::after{content:'';position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .2s}
 .switch.on{background:var(--em)}.switch.on::after{transform:translateX(18px)}
 .fld{margin-top:14px}
+/* ── AURA leaderboard ── */
+#p-lb .throne{text-align:center;padding:26px 12px 6px}
+#p-lb .crown{font-size:26px;color:#ffd97a;text-shadow:0 0 18px rgba(212,175,55,.9);height:30px}
+#p-lb .tf{display:flex;justify-content:center;margin-top:4px;animation:lbFloat 6s ease-in-out infinite;cursor:pointer}
+@keyframes lbFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+#p-lb .tn{margin-top:18px;cursor:pointer;line-height:1.1}
+#p-lb .tb2{margin-top:8px;display:flex;justify-content:center;gap:8px;align-items:center;min-height:4px}
+#p-lb .weekly{font-size:10px;padding:3px 8px;border-radius:10px;background:rgba(212,175,55,.12);border:1px solid rgba(212,175,55,.3);color:var(--gold)}
+#p-lb .trk{margin-top:14px;font-size:12px;letter-spacing:.22em;text-transform:uppercase;color:rgba(255,224,138,.8)}
+#p-lb .tbal{margin-top:4px;font-size:50px;font-weight:700;letter-spacing:-.02em;color:#fff9ea;text-shadow:0 0 22px rgba(212,175,55,.4);font-variant-numeric:tabular-nums}
+#p-lb .tbal small{font-size:15px;color:rgba(255,255,255,.3);font-weight:400;margin-left:6px;letter-spacing:.06em}
+#p-lb .duo{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:20px 12px 0}
+#p-lb .runner{position:relative;text-align:center;padding:20px 8px 16px;border-radius:22px;overflow:hidden;cursor:pointer;border:1px solid rgba(255,255,255,.06);background:rgba(8,8,8,.55);display:flex;flex-direction:column;align-items:center}
+#p-lb .runner::before{content:'';position:absolute;inset:0;background:radial-gradient(70% 55% at 50% 30%,var(--glow) 0,transparent 75%);animation:lbBreathe 5.5s ease-in-out infinite;pointer-events:none}
+@keyframes lbBreathe{0%,100%{opacity:.8}50%{opacity:1}}
+#p-lb .runner>*{position:relative}
+#p-lb .rrk{margin-top:12px;font-size:10.5px;letter-spacing:.2em;text-transform:uppercase;color:rgba(255,224,138,.7)}
+#p-lb .rnm{margin-top:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#p-lb .rbal{margin-top:6px;font-size:18px;font-weight:700;color:#fff4d6;font-variant-numeric:tabular-nums}
+.lbrows{margin:6px 12px 0}
+.lrow{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:16px;margin-bottom:4px;cursor:pointer;background:linear-gradient(90deg,var(--glow,transparent) 0,transparent 70%);transition:transform .15s}
+.lrow:active{transform:scale(.985)}
+.lrow .rk{width:28px;font-size:13px;font-weight:700;color:rgba(255,255,255,.35);text-align:center;flex-shrink:0}
+.lrow .ri{flex:1;min-width:0}
+.lrow .rn{display:flex;align-items:center;gap:6px;min-width:0}
+.lrow .rn .pname{overflow:hidden;text-overflow:ellipsis}
+.lrow .rv{font-size:14px;font-weight:700;color:rgba(255,244,214,.85);white-space:nowrap;font-variant-numeric:tabular-nums}
+.lrow .rv.zero{color:#f87171}
+.lrow.me{outline:1px solid rgba(255,255,255,.16);opacity:1!important}
+.lrow.flash{animation:rowFlash 1.4s ease-out}
+.lbpin{position:fixed;left:50%;bottom:calc(76px + env(safe-area-inset-bottom));z-index:6;width:min(596px,calc(100% - 24px));transform:translate(-50%,40px);opacity:0;pointer-events:none;transition:transform .3s cubic-bezier(.2,1,.3,1),opacity .2s}
+.lbpin.on{transform:translate(-50%,0);opacity:1;pointer-events:auto}
+.lbpin .lrow{margin:0;background:linear-gradient(90deg,var(--glow,transparent) 0,rgba(12,12,12,.95) 70%),#0c0c0c;box-shadow:0 10px 40px rgba(0,0,0,.7)}
+.app.aura-open .lbpin{opacity:0;pointer-events:none}
+/* someone's aura screen */
+.aurascr{position:fixed;inset:0;z-index:40;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;opacity:0;pointer-events:none;transition:opacity .35s}
+.app.aura-open .aurascr{opacity:1;pointer-events:auto}
+.app.aura-open .scroll,.app.aura-open .dock{opacity:0;pointer-events:none;transition:opacity .35s}
+.aurascr .ax{position:absolute;top:calc(14px + env(safe-area-inset-top));right:14px;width:42px;height:42px;border-radius:50%;background:rgba(12,12,12,.7);border:1px solid rgba(255,255,255,.12);font-size:18px;color:rgba(255,255,255,.7);cursor:pointer}
+.aurascr .af{display:flex;justify-content:center;animation:lbFloat 6s ease-in-out infinite}
+.aurascr .an{margin-top:20px;line-height:1.1}
+.aurascr .ab{margin-top:8px;min-height:4px}
+.aurascr .ark{margin-top:18px;font-size:20px;font-weight:600;color:#f0d27a;text-shadow:0 0 16px rgba(212,175,55,.35)}
+.aurascr .ark sup{font-size:.6em}
+.aurascr .abal{margin-top:2px;font-size:64px;font-weight:700;letter-spacing:-.02em;color:#fff9ea;text-shadow:0 0 22px rgba(212,175,55,.4);font-variant-numeric:tabular-nums}
+.aurascr .abal small{font-size:17px;color:rgba(255,255,255,.3);font-weight:400;margin-left:8px;letter-spacing:.06em}
+.aurascr .aflex{margin-top:8px;font-size:13px;color:rgba(255,255,255,.42);min-height:18px}
+.aurascr .btn{margin-top:22px}
+@media(min-width:760px){#p-lb .tbal{font-size:72px}.aurascr .abal{font-size:104px}#p-lb .duo{max-width:620px;margin-left:auto;margin-right:auto}}
 @media(min-width:900px){
   .twocol{column-count:2;column-gap:14px;padding:0 12px}
   .twocol .story{margin:0 0 14px;break-inside:avoid;display:inline-block;width:100%}
@@ -100,15 +151,15 @@ const cosByName = {};
 
 export function renderSocial(app, data) {
   if (data && data.tab) tab = data.tab;
-  lb = fame = shame = guilds = null; mine = undefined;
+  lb = fame = shame = guilds = null; mine = undefined; scene = null; focus = null;
   app.innerHTML = `<style>${STYLE}</style>
   <div class="scroll" id="sscroll"><div class="wrap">
     <div class="top2"><h1>Social</h1>${balanceHTML()}</div>
     <div class="tabs" id="stabs">
       <button class="tb" data-t="lb">Leaderboard</button>
+      <button class="tb" data-t="guilds">Guilds</button>
       <button class="tb gold" data-t="fame">Hall of Fame</button>
       <button class="tb red" data-t="shame">Hall of Shame</button>
-      <button class="tb" data-t="guilds">Guilds</button>
     </div>
     <section class="pane" id="p-lb"></section>
     <section class="pane" id="p-fame"></section>
@@ -117,6 +168,7 @@ export function renderSocial(app, data) {
     <div style="height:14px"></div>
   </div></div>
   ${dockHTML('social')}
+  <div class="aurascr" id="auraScr"><button class="ax" id="auraX" aria-label="Close">✕</button><div id="auraBody"></div></div>
   ${sheetHTML('shPlayer', 'Player', '<div id="psBody"></div>', '<span id="psFoot" style="display:contents"></span>')}
   ${sheetHTML('shCreate', 'Start a guild', `
     <div class="lbl">Name</div><input class="inp" id="cgName" maxlength="64" placeholder="High Rollers Club">
@@ -130,6 +182,7 @@ export function renderSocial(app, data) {
   $('cgPriv').addEventListener('click', () => $('cgSw').classList.toggle('on'));
   $('cgTag').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/\s/g, ''); });
   $('cgGo').addEventListener('click', createGuild);
+  $('auraX').addEventListener('click', closeAura);
   go(tab);
 }
 
@@ -141,13 +194,23 @@ function go(t) {
   });
   document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.id === `p-${t}`));
   if ($('sscroll')) $('sscroll').scrollTop = 0;
+  if (t !== 'lb') { closeAura(); scene?.stop(); scene = null; pinObs?.disconnect(); $('lbPin')?.remove(); }
   if (t === 'lb') return renderLB();
   if (t === 'fame' || t === 'shame') return renderHall(t);
   return renderGuilds();
 }
 const loading = (el) => { el.innerHTML = '<div class="page-load" style="padding:40px">Loading…</div>'; };
 
-// ── leaderboard ─────────────────────────────────────────────────────────────
+// ── leaderboard (the AURA update) ───────────────────────────────────────────
+// #1 sits on a throne lit by their own aura; #2 and #3 glow in theirs; every
+// row below is lit by its player's aura and gets darker the lower it ranks.
+let scene = null, focus = null, pinObs = null;
+const lightOf = (p) => auraLight(equippedMap(p?.cosmetics));
+const glowOf = (p, a) => { const L = lightOf(p); return `rgba(${L.rgb.join(',')},${Math.max(0, a * L.power).toFixed(3)})`; };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ordinal = (n) => { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return s[(v - 20) % 10] || s[v] || s[0]; };
+const wideLB = () => innerWidth >= 760;
+
 async function renderLB() {
   const host = $('p-lb');
   if (!lb) {
@@ -157,46 +220,84 @@ async function renderLB() {
     if (lb.me) cosByName[lb.me.username] = lb.me.cosmetics;
   }
   if (tab !== 'lb') return;
-  host.innerHTML = `<div class="podium" id="podium"></div>
+  host.innerHTML = `<div id="lbTop"><div class="throne" id="lbThrone"></div><div class="duo" id="lbDuo"></div></div>
     <div class="lbwrap">
       <div class="lbtools"><input class="inp" id="lbq" placeholder="Search a player…" autocomplete="off"><button class="btn sm" id="jump" style="white-space:nowrap">Jump to me</button></div>
-      <div class="rows" id="lbrows"></div>
-      <div class="gapdots" id="gap">· · ·</div>
-      ${lb.me ? '<div class="pin"><div class="rows" id="merow"></div></div>' : ''}
+      <div class="lbrows" id="lbrows"></div>
     </div>`;
+  if (!$('lbPin')) { const pin = document.createElement('div'); pin.id = 'lbPin'; pin.className = 'lbpin'; document.querySelector('.app').appendChild(pin); }
   paintLB('');
   $('lbq').addEventListener('input', (e) => paintLB(e.target.value));
   $('jump').addEventListener('click', () => {
-    const inList = document.querySelector(`#lbrows .row[data-u="${CSS.escape(store.user?.username || '')}"]`);
-    const r = inList || $('merow')?.querySelector('.row');
-    if (!r) return;
+    const r = document.querySelector(`#lbrows .lrow[data-u="${CSS.escape(store.user?.username || '')}"]`) || document.querySelector(`#lbTop [data-u="${CSS.escape(store.user?.username || '')}"]`);
+    if (!r) return toast(`You're #${fmt(lb.me?.rank || 0)} — outside the top ${lb.leaderboard.length}`);
     r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash');
     r.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
+
+  // the light: #1's aura, or whoever's aura screen is open
+  if (!scene && lb.leaderboard.length) {
+    scene = createAuraScene(document.querySelector('.app'), {
+      anchor: () => (focus ? $('auraFrame') : $('lbThroneFrame')),
+      look: () => lightOf(focus || lb.leaderboard[0]),
+      mood: () => {
+        const p = focus || lb.leaderboard[0], warm = clamp(1.05 - (p.rank || 50) / 40, 0.15, 1);
+        return { warm, lit: Number(p.cc_balance) < 1000 ? 0.05 : clamp(warm * lightOf(p).power, 0.08, 1.15) };
+      },
+    });
+  }
 }
-function podCell(p, cls) {
+
+function throneHTML(p) {
+  const big = wideLB();
+  return `<div class="crown">♛</div>
+    <div class="tf" id="lbThroneFrame" data-u="${esc(p.username)}">${playerFrame(p.username, p.cosmetics, big ? 170 : 132)}</div>
+    <div class="tn" data-u="${esc(p.username)}">${playerName(p.username, p.cosmetics, big ? 58 : 40)}</div>
+    <div class="tb2">${playerBadge(p.cosmetics)}${p.weekly_badge ? '<span class="weekly">👑 Richest MF This Week</span>' : ''}</div>
+    <div class="trk">Richest on A Lucky Place</div>
+    <div class="tbal">${fmt(p.cc_balance)}<small>CC</small></div>`;
+}
+function runnerHTML(p, label) {
   if (!p) return '<div></div>';
-  return `<div class="pod ${cls}" data-u="${esc(p.username)}">${p.weekly_badge ? '<span class="weekly">👑 Richest MF This Week</span>' : ''}
-    ${playerFrame(p.username, p.cosmetics, cls === 'p1' ? 88 : 66)}
-    <div class="nm">${playerName(p.username, p.cosmetics, cls === 'p1' ? 16 : 13.5)}</div><div class="bl">${fmt(p.cc_balance)}</div>
-    <div class="step">${p.rank}</div></div>`;
+  return `<div class="runner" data-u="${esc(p.username)}" style="--glow:${glowOf(p, 0.45)}">
+    ${playerFrame(p.username, p.cosmetics, wideLB() ? 96 : 78)}
+    <div class="rrk">${label}${p.username === store.user?.username ? ' · you' : ''}</div>
+    <div class="rnm">${playerName(p.username, p.cosmetics, wideLB() ? 24 : 19)}</div>
+    <div class="rbal">${fmt(p.cc_balance)}</div></div>`;
 }
-function rowHTML(p, me) {
-  return `<div class="row${me ? ' me' : ''}" data-u="${esc(p.username)}"><div class="rk">${p.rank}</div>${playerFrame(p.username, p.cosmetics, 38)}
-    <div class="ri"><div class="rn">${playerName(p.username, p.cosmetics, 14)}${playerBadge(p.cosmetics)}${p.weekly_badge ? '<span title="Richest MF This Week">👑</span>' : ''}</div></div>
+// i = position among the rows below the top 3; the further down, the less light
+function rowHTML(p, me, i = 0) {
+  const light = clamp(1 - i / 26, 0, 1);
+  return `<div class="lrow${me ? ' me' : ''}" data-u="${esc(p.username)}" style="--glow:${glowOf(p, 0.32 * light)};opacity:${(0.5 + 0.5 * light).toFixed(2)}">
+    <div class="rk">${p.rank}</div>${playerFrame(p.username, p.cosmetics, 38)}
+    <div class="ri"><div class="rn">${playerName(p.username, p.cosmetics, 15)}${playerBadge(p.cosmetics)}${p.weekly_badge ? '<span title="Richest MF This Week">👑</span>' : ''}</div></div>
     <div class="rv${Number(p.cc_balance) ? '' : ' zero'}">${fmt(p.cc_balance)}</div></div>`;
 }
 function paintLB(q) {
   q = q.trim().toLowerCase();
   const all = lb.leaderboard, myName = store.user?.username;
-  $('podium').style.display = q ? 'none' : '';
-  $('gap').style.display = q ? 'none' : '';
-  if (!q) $('podium').innerHTML = podCell(all[1], 'p2') + podCell(all[0], 'p1') + podCell(all[2], 'p3');
+  $('lbTop').style.display = q ? 'none' : '';
+  if (!q && all.length) {
+    $('lbThrone').innerHTML = throneHTML(all[0]);
+    $('lbDuo').innerHTML = runnerHTML(all[1], '2nd') + runnerHTML(all[2], '3rd');
+  }
   const list = q ? all.filter((p) => p.username.toLowerCase().includes(q)) : all.slice(3);
-  $('lbrows').innerHTML = list.length ? list.map((p) => rowHTML(p, p.username === myName)).join('')
+  $('lbrows').innerHTML = list.length ? list.map((p, i) => rowHTML(p, p.username === myName, q ? 0 : i)).join('')
     : `<div class="empty">No one in the top ${all.length} called “${esc(q)}”.</div>`;
-  if ($('merow')) $('merow').innerHTML = rowHTML(lb.me, true);
   document.querySelectorAll('#p-lb [data-u]').forEach((r) => r.addEventListener('click', () => openPlayer(r.dataset.u)));
+
+  // your own row, pinned above the dock whenever it's off screen (or outside the top 50)
+  const pin = $('lbPin'); if (!pin) return;
+  pinObs?.disconnect();
+  const meInTop3 = all.slice(0, 3).some((p) => p.username === myName);
+  if (!lb.me || meInTop3 || q) { pin.classList.remove('on'); pin.innerHTML = ''; return; }
+  pin.innerHTML = rowHTML(lb.me, true);
+  pin.querySelector('[data-u]').addEventListener('click', () => openPlayer(lb.me.username));
+  const mine = document.querySelector(`#lbrows .lrow[data-u="${CSS.escape(myName || '')}"]`);
+  if (!mine) { pin.classList.add('on'); return; }
+  pinObs = new IntersectionObserver(([e]) => pin.classList.toggle('on', !e.isIntersecting), { root: $('sscroll'), rootMargin: '0px 0px -90px 0px' });
+  pinObs.observe(mine);
+  onLeave(() => pinObs?.disconnect());
 }
 
 // ── halls ───────────────────────────────────────────────────────────────────
@@ -311,9 +412,10 @@ async function createGuild() {
   } catch (err) { toast(err.message || 'Could not create guild', 'red'); $('cgGo').disabled = false; }
 }
 
-// ── player sheet ────────────────────────────────────────────────────────────
+// ── player: their aura screen on the leaderboard, the old sheet elsewhere ───
 function openPlayer(username) {
   const row = lb?.leaderboard.find((r) => r.username === username) || (lb?.me?.username === username ? lb.me : null);
+  if (tab === 'lb' && scene && row) return openAura(row);
   const cos = row ? row.cosmetics : cosByName[username] || null;
   const isMe = username === store.user?.username;
   $('psBody').innerHTML = `<div class="ps-top">${playerFrame(username, cos, 100)}<div style="display:flex;align-items:center;gap:7px;margin-top:8px">${playerName(username, cos, 24)}${playerBadge(cos)}</div></div>
@@ -322,3 +424,21 @@ function openPlayer(username) {
   openSheet('shPlayer');
   $('psGo').addEventListener('click', () => window.__navigate('profile', { username }));
 }
+function openAura(p) {
+  focus = p;
+  const big = wideLB(), isMe = p.username === store.user?.username;
+  $('auraBody').innerHTML = `<div class="af" id="auraFrame">${playerFrame(p.username, p.cosmetics, big ? 176 : 132)}</div>
+    <div class="an">${playerName(p.username, p.cosmetics, big ? 62 : 44)}</div>
+    <div class="ab">${playerBadge(p.cosmetics)}</div>
+    <div class="ark">${p.rank === 1 ? '♛ Richest on A Lucky Place' : `${fmt(p.rank)}<sup>${ordinal(p.rank)}</sup> richest`}</div>
+    <div class="abal">${fmt(p.cc_balance)}<small>CC</small></div>
+    <div class="aflex" id="auraFlex">&nbsp;</div>
+    <button class="btn" id="auraGo">${isMe ? 'View your profile' : 'View profile'}</button>`;
+  $('auraGo').addEventListener('click', () => window.__navigate('profile', { username: p.username }));
+  document.querySelector('.app').classList.add('aura-open');
+  api.get(`/profile/${encodeURIComponent(p.username)}`).then((pr) => {
+    const b = Number(pr?.stats?.biggest_win) || 0;
+    if (focus === p && $('auraFlex')) $('auraFlex').textContent = b ? `Biggest win: +${fmt(b)} CC` : `${fmt(pr?.stats?.total_games || 0)} games played`;
+  }).catch(() => {});
+}
+function closeAura() { focus = null; document.querySelector('.app')?.classList.remove('aura-open'); }
