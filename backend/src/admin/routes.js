@@ -5,6 +5,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const { query, getClient } = require('../db');
 const { markBanned } = require('./bans');
+const notifications = require('../notifications');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const toInt = (v) => (v === undefined || v === null || v === '' ? null : Math.trunc(Number(v)));
@@ -466,6 +467,66 @@ module.exports = function adminRoutes(io) {
       await client.query('ROLLBACK').catch(() => {});
       res.status(400).json({ error: e.message });
     } finally { client.release(); }
+  });
+
+  // ── game updates + surveys (go to every player's inbox) ─────────────────────
+  const clean = (v, n) => String(v ?? '').trim().slice(0, n);
+
+  router.post('/announce', async (req, res) => {
+    try {
+      const title = clean(req.body?.title, 120), text = clean(req.body?.text, 300);
+      if (!title) return res.status(400).json({ error: 'Give the update a title' });
+      const sent = await notifications.notifyAll({ type: 'update', title, text });
+      await log(req, 'announce', 'notification', null, { title, text, sent });
+      res.json({ sent });
+    } catch (e) { fail(res, 'announce', e); }
+  });
+
+  router.get('/surveys', async (_req, res) => {
+    try {
+      const r = await query(
+        `SELECT s.id, s.title, s.body, s.options, s.created_at, s.closed_at,
+                COALESCE(json_agg(json_build_object('username', u.username, 'choice', v.choice, 'voted_at', v.voted_at)
+                  ORDER BY v.voted_at DESC) FILTER (WHERE v.user_id IS NOT NULL), '[]') AS votes
+         FROM surveys s
+         LEFT JOIN survey_votes v ON v.survey_id = s.id
+         LEFT JOIN users u ON u.id = v.user_id
+         GROUP BY s.id
+         ORDER BY s.created_at DESC
+         LIMIT 50`
+      );
+      const surveys = r.rows.map((sv) => {
+        const counts = (sv.options || []).map((_, i) => sv.votes.filter((v) => v.choice === i).length);
+        return { ...sv, id: Number(sv.id), counts, total: sv.votes.length };
+      });
+      res.json({ surveys });
+    } catch (e) { fail(res, 'surveys', e); }
+  });
+
+  router.post('/surveys', async (req, res) => {
+    try {
+      const title = clean(req.body?.title, 120), body = clean(req.body?.body, 300);
+      const options = (Array.isArray(req.body?.options) ? req.body.options : []).map((o) => clean(o, 60)).filter(Boolean).slice(0, 2);
+      if (!title || !body) return res.status(400).json({ error: 'Title and question are required' });
+      if (!options.length) return res.status(400).json({ error: 'Add at least one option (max 2)' });
+      const r = await query(
+        `INSERT INTO surveys (title, body, options, created_by) VALUES ($1, $2, $3, $4) RETURNING id`,
+        [title, body, JSON.stringify(options), req.admin.userId]
+      );
+      const id = Number(r.rows[0].id);
+      const sent = await notifications.notifyAll({ type: 'survey', title, text: body, data: { survey_id: id } });
+      await log(req, 'survey_create', 'survey', id, { title, options, sent });
+      res.json({ id, sent });
+    } catch (e) { fail(res, 'survey_create', e); }
+  });
+
+  router.post('/surveys/:id/close', async (req, res) => {
+    try {
+      const r = await query(`UPDATE surveys SET closed_at = NOW() WHERE id = $1 AND closed_at IS NULL RETURNING id`, [toInt(req.params.id)]);
+      if (!r.rows.length) return res.status(404).json({ error: 'Survey not found or already closed' });
+      await log(req, 'survey_close', 'survey', req.params.id, {});
+      res.json({ ok: true });
+    } catch (e) { fail(res, 'survey_close', e); }
   });
 
   // ── audit log ──────────────────────────────────────────────────────────────
