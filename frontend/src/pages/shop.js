@@ -1,460 +1,444 @@
 import { api } from '../api.js';
-import { store, updateBalance } from '../store.js';
-import { renderAvatarFrame, renderCosmeticPreview, CATEGORY_LABELS } from '../cosmeticPreview.js';
-import { fxPreviewHTML, backdropPreviewHTML, backdropFillHTML, BIG_WIN_MULTIPLIER, BIG_WIN_AMOUNT } from '../cosmeticFx.js';
-import { createPackOpener } from '../packOpening.js';
-import { createAuraScene } from '../ui/auraScene.js';
-import { burnBills } from '../ui/burn.js';
+import { store } from '../store.js';
 import {
-  $, fmt, esc, hexA, toast, dockHTML, bindNav, balanceHTML, bindBalance, emitBalance, amountOf,
-  playerFrame, playerName, playerBadge, RARITY_COLORS, sheetHTML, openSheet, closeSheets, holdButton, onLeave,
+  $, fmt, esc, timeAgo, toast, dockHTML, bindNav, balanceHTML, bindBalance,
+  playerFrame, playerName, playerBadge, sheetHTML, openSheet, closeSheets, equippedMap, onLeave,
 } from '../ui/core.js';
-
-// Mirrors backend/src/shop/packs.js — kept in sync with balance.md
-const PACKS = [
-  { type: 'starter', name: 'Starter Pack', price: 15, desc: 'A little of everything. Good for new players.', c1: '#6b7280', c2: '#2a2d33', glow: 'rgba(156,163,175,.22)', em: '✦', odds: { Common: 72, Rare: 28 } },
-  { type: 'high_roller', name: 'High Roller', price: 40, desc: 'Weighted toward Rare and above. For those with taste.', c1: '#e8c65a', c2: '#6d5413', glow: 'rgba(212,175,55,.3)', em: '💰', odds: { Common: 45, Rare: 35, Epic: 17, Legendary: 3 } },
-  { type: 'epic_cache', name: 'Epic Cache', price: 75, desc: 'Rare or better, guaranteed.', c1: '#b77cf7', c2: '#3b1466', glow: 'rgba(168,85,247,.32)', em: '🔮', odds: { Rare: 40, Epic: 42, Legendary: 15, Exotic: 3 } },
-  { type: 'exotic_crate', name: 'Exotic Crate', price: 250, desc: 'Epic minimum. The good stuff lives here.', c1: '#fb923c', c2: '#7c2d12', glow: 'rgba(249,115,22,.36)', em: '🌋', odds: { Epic: 55, Legendary: 33, Exotic: 12 } },
-];
-const CATS = [['', 'All'], ['avatar_frame', 'Frames'], ['name_aura', 'Auras'], ['name_color', 'Colours'], ['name_font', 'Fonts'], ['chat_badge', 'Badges'], ['status_title', 'Titles'], ['custom_emoji', 'Emoji'], ['win_effect', 'Win FX'], ['profile_backdrop', 'Backdrops']];
-const RARS = ['Common', 'Rare', 'Epic', 'Legendary', 'Exotic'];
-const TYPICAL = { Common: 6, Rare: 18, Epic: 45, Legendary: 140, Exotic: 520 };
+import { auraLight } from '../cosmeticPreview.js';
+import { createAuraScene } from '../ui/auraScene.js';
+import { gameName } from '../ui/games-meta.js';
+import { guildIcon } from './guild.js';
 
 const STYLE = `
 .top2{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 8px}
 .top2 h1{font-size:24px}
 .pane{display:none}.pane.on{display:block}
-.fbar{display:flex;gap:6px;overflow-x:auto;padding:12px 12px 2px;scrollbar-width:none}
-.fbar::-webkit-scrollbar{display:none}
-.fc{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:7px 12px;border-radius:16px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07);font-size:12px;color:rgba(255,255,255,.45);cursor:pointer;white-space:nowrap}
-.fc.on{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.22);color:#fff}
-.fc i{width:7px;height:7px;border-radius:50%}
-.mtools{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 4px;font-size:11.5px;color:rgba(255,255,255,.32)}
-.seg{display:flex;gap:4px;padding:3px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06)}
-.seg button{padding:5px 10px;border-radius:9px;background:none;border:none;color:rgba(255,255,255,.5);font-size:11.5px;cursor:pointer}
-.seg button.on{background:rgba(255,255,255,.09);color:#fff}
-.igrid{display:grid;grid-template-columns:repeat(2,1fr);gap:9px;padding:8px 12px 0}
-.it{border-radius:16px;border:1px solid var(--line);background:var(--card);overflow:hidden;cursor:pointer;position:relative;transition:border-color .15s,transform .15s;display:flex;flex-direction:column;text-align:left;color:#fff;padding:0}
-.it:hover{border-color:rgba(255,255,255,.16)}
-.it:active{transform:scale(.98)}
-.it .pv{height:108px;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
-.it .pv::after{content:'';position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--rc)}
-.it .bd{padding:10px 12px 12px;display:flex;flex-direction:column;gap:2px;flex:1}
-.it .nm{font-size:13px;font-weight:700;line-height:1.2}
-.it .ct{font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:rgba(255,255,255,.26)}
-.it .sl{font-size:10.5px;color:rgba(255,255,255,.3);margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.price{display:flex;align-items:center;gap:5px;font-size:15px;font-weight:700;color:var(--gold);margin-top:9px}
-.coin{width:16px;height:16px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff3c4,#D4AF37 60%,#8a6b15);color:#3a2a00;font-size:9.5px;font-weight:900;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-style:normal}
-.mine-tag{position:absolute;top:8px;left:8px;font-size:8.5px;letter-spacing:.1em;text-transform:uppercase;padding:2px 7px;border-radius:7px;background:rgba(16,185,129,.18);color:var(--em);z-index:2}
-.tryon{border-radius:18px;padding:22px 14px;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}
-.tryon .l2{font-size:9px;letter-spacing:.2em;text-transform:uppercase;color:rgba(255,255,255,.3);margin-bottom:6px}
-.cmp{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
-.cmp>div{border-radius:13px;border:1px solid var(--line);background:var(--card);padding:12px;text-align:center}
-.cmp b{display:block;font-size:14px;margin-top:3px}
-.cmp span{font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.28)}
-.receipt{margin-top:12px;border-radius:13px;border:1px solid var(--line);padding:12px 14px;font-size:12.5px}
-.receipt div{display:flex;justify-content:space-between;padding:3px 0;color:rgba(255,255,255,.5)}
-.receipt div.tot{color:#fff;font-weight:700;border-top:1px solid var(--line);margin-top:6px;padding-top:9px}
-.packnote{margin:10px 16px 4px;font-size:12px;font-style:italic;color:rgba(255,255,255,.36);line-height:1.5}
-.pgrid{display:grid;grid-template-columns:1fr;gap:12px;padding:10px 12px 0}
-.pk{position:relative;margin:16px 12px 0;border-radius:24px;padding:20px 18px 18px;overflow:hidden;border:1px solid color-mix(in srgb,var(--c1) 35%,transparent);background:radial-gradient(90% 70% at 20% 30%,color-mix(in srgb,var(--c1) 18%,transparent),transparent 70%),rgba(8,8,8,.92)}
-.pk .pg{display:grid;grid-template-columns:var(--cs) 1fr;gap:18px;align-items:center}
-.pk h3{font-size:21px}
-.pk .pd{font-size:11.5px;font-style:italic;color:rgba(255,255,255,.42);margin-top:3px;line-height:1.4}
-.stage{position:relative;width:var(--cs);height:calc(var(--cs) * 1.15);display:grid;place-items:center;touch-action:manipulation;-webkit-user-select:none;user-select:none}
-.pool{position:absolute;left:50%;bottom:2%;width:130%;height:34%;transform:translateX(-50%);border-radius:50%;background:radial-gradient(closest-side,color-mix(in srgb,var(--c1) 70%,transparent),transparent);opacity:.55;animation:pool 3.2s ease-in-out infinite}
-@keyframes pool{50%{opacity:.85;transform:translateX(-50%) scale(1.08)}}
-.floater{animation:pkFloat 3.2s ease-in-out infinite}
-@keyframes pkFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
-.crate{--s:var(--cs);width:var(--s);height:var(--s);position:relative;transform-origin:50% 90%}
-.crate .bx{position:absolute;inset:18% 6% 0;border-radius:12%;background:linear-gradient(160deg,var(--c1),var(--c2));box-shadow:inset 0 0 0 1px rgba(255,255,255,.22),inset 0 -14px 22px rgba(0,0,0,.38),0 14px 24px rgba(0,0,0,.55)}
-.crate .lid{position:absolute;left:0;right:0;top:8%;height:25%;border-radius:10%/35%;background:linear-gradient(180deg,var(--c1),var(--c2));box-shadow:inset 0 0 0 1px rgba(255,255,255,.28),0 4px 8px rgba(0,0,0,.45);transform-origin:12% 100%;transition:transform .25s cubic-bezier(.3,1.6,.5,1)}
-.crate .leak{position:absolute;left:8%;right:8%;top:31%;height:3%;border-radius:4px;background:linear-gradient(90deg,transparent,#fff8e0,transparent);box-shadow:0 0 calc(var(--s) * .12) calc(var(--s) * .04) var(--c1),0 -6px calc(var(--s) * .2) var(--c1);opacity:.15;transition:opacity .25s}
-.crate .band{position:absolute;left:50%;top:8%;bottom:0;width:14%;transform:translateX(-50%);background:linear-gradient(180deg,rgba(255,255,255,.6),rgba(255,255,255,.18));border-radius:3px}
-.crate .emb{position:absolute;left:50%;top:58%;transform:translate(-50%,-50%);width:34%;height:34%;border-radius:50%;background:#0b0b0b;display:grid;place-items:center;font-size:calc(var(--s) * .16);box-shadow:0 0 0 2px rgba(255,255,255,.4),0 0 calc(var(--s) * .12) var(--c1)}
-.crate.rattle{animation:rattle .55s cubic-bezier(.36,.07,.19,.97)}
-.crate.rattle .lid{transform:translateY(-6%) rotate(-5deg)}
-.crate.rattle .leak{opacity:1}
-@keyframes rattle{10%,90%{transform:rotate(-1.5deg)}20%,80%{transform:rotate(3deg)}30%,50%,70%{transform:rotate(-5deg) translateY(-2px)}40%,60%{transform:rotate(5deg)}}
-.stage:hover .crate .lid,.stage.press .crate .lid{transform:translateY(-14%) rotate(-11deg)}
-.stage:hover .crate .leak,.stage.press .crate .leak{opacity:1;height:7%}
-.stage:hover .crate,.stage.press .crate{animation:tease .35s ease-in-out infinite}
-@keyframes tease{25%{transform:rotate(-2deg)}75%{transform:rotate(2deg)}}
-.best{margin-top:12px;padding:10px 12px;border-radius:14px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);min-width:0}
-.best .bl{font-size:9px;letter-spacing:.2em;text-transform:uppercase;color:rgba(255,255,255,.32)}
-.best .bn{margin-top:5px;display:flex;align-items:center;gap:8px;min-height:30px;overflow:hidden}
-.best .bi{margin-top:5px;display:flex;align-items:center;gap:7px;font-size:11.5px;color:rgba(255,255,255,.5);flex-wrap:wrap}
-.pk .odds{margin-top:12px}
-.proof{margin-top:12px;font-size:11.5px;color:rgba(255,255,255,.4)}
-.proof b{color:rgba(255,255,255,.78);font-weight:700}
-.pbuy{display:flex;gap:8px;margin-top:14px}
-.popen{flex:1;padding:14px;border-radius:14px;border:none;font-family:inherit;font-size:15px;font-weight:700;color:#120900;cursor:pointer;background:linear-gradient(180deg,color-mix(in srgb,var(--c1) 80%,#fff),var(--c1));box-shadow:0 0 22px color-mix(in srgb,var(--c1) 55%,transparent),inset 0 1px 0 rgba(255,255,255,.5);display:flex;align-items:center;justify-content:center;gap:7px;animation:openPulse 2.4s ease-in-out infinite;transition:transform .12s}
-.popen:active{transform:scale(.97)}
-@keyframes openPulse{50%{box-shadow:0 0 36px color-mix(in srgb,var(--c1) 80%,transparent),inset 0 1px 0 rgba(255,255,255,.5)}}
-.px5{padding:14px 16px;border-radius:14px;font-family:inherit;font-size:13.5px;font-weight:700;cursor:pointer;background:rgba(255,255,255,.05);border:1px solid color-mix(in srgb,var(--c1) 45%,transparent);color:color-mix(in srgb,var(--c1) 70%,#fff)}
-.popen:disabled{background:rgba(255,255,255,.05);color:rgba(255,255,255,.4);box-shadow:none;animation:none;border:1px solid rgba(255,255,255,.08);cursor:default}
-.pk.hero{margin-top:30px;padding:34px 18px 22px;text-align:center;background:radial-gradient(80% 50% at 50% 30%,color-mix(in srgb,var(--c1) 14%,transparent),transparent 70%),rgba(8,6,4,.32);border-color:color-mix(in srgb,var(--c1) 55%,transparent);box-shadow:0 0 60px color-mix(in srgb,var(--c1) 25%,transparent)}
-.pk.hero .pg{display:block}
-.pk.hero .stage{margin:0 auto}
-.pk.hero h3{margin-top:10px;font-size:32px;font-family:'Cinzel',serif;font-weight:800;letter-spacing:.04em;color:#ffd2a8;text-shadow:0 0 18px rgba(249,115,22,.6)}
-.pk.hero .pd{font-size:13px}
-.pk.hero .best{text-align:left;background:rgba(8,6,4,.6)}
-.pk.hero .crate .leak{opacity:.7}
-.pk.hero .tag{display:inline-block;margin-bottom:6px;font-size:9.5px;letter-spacing:.3em;text-transform:uppercase;color:#ffb37a}
-.app.packsfx .pgrid{display:block;padding:0}
-@media (min-width:760px){.pk.hero{--cs:210px!important}.app.packsfx .pgrid{max-width:600px;margin:0 auto}}
-.odds{display:flex;height:8px;border-radius:4px;overflow:hidden;gap:2px}
-.odds i{display:block;height:100%}
-.oddl{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:7px;font-size:10.5px;color:rgba(255,255,255,.45)}
-.oddl span{display:flex;align-items:center;gap:4px}
-.oddl span i{width:6px;height:6px;border-radius:50%}
-.cv{margin:14px 12px 0;padding:20px 16px;border-radius:20px;border:1px solid var(--line);background:var(--card)}
-.cv-row{display:flex;align-items:center;gap:10px}
-.cv-in{flex:1;min-width:0}
-.cv-in .inp{font-size:26px;font-weight:700;padding:14px}
-.cv-arrow{width:38px;height:38px;border-radius:50%;margin:12px auto;display:flex;align-items:center;justify-content:center;background:rgba(212,175,55,.1);border:1px solid rgba(212,175,55,.3);color:var(--gold)}
-.cv-out{border-radius:14px;padding:16px;background:linear-gradient(140deg,rgba(212,175,55,.13),rgba(212,175,55,.03));border:1px solid rgba(212,175,55,.26);display:flex;align-items:center;justify-content:space-between;gap:10px}
-.cv-out .big{font-size:34px;font-weight:700;color:var(--gold);display:flex;align-items:center;gap:9px}
-.cv-out .big .coin{width:26px;height:26px;font-size:14px}
-.cv-out .lft{font-size:11px;color:rgba(255,255,255,.38);text-align:right;line-height:1.4}
-.cv .chips{display:flex;gap:6px;margin-top:10px}
-.cv .chips button{flex:1;padding:8px 0;border-radius:10px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);color:rgba(255,255,255,.6);font-size:12px;font-weight:700;cursor:pointer}
-.warn{margin:12px 12px 0;padding:14px;border-radius:15px;border:1px solid rgba(239,68,68,.24);background:rgba(239,68,68,.05);display:flex;gap:12px}
-.warn b{font-size:20px}
-.warn div{font-size:12px;color:rgba(255,255,255,.55);line-height:1.5}
-.warn div strong{color:#fca5a5;display:block;font-size:13px;margin-bottom:2px}
-.holdbtn{position:relative;overflow:hidden;touch-action:none;user-select:none;margin:14px 12px 0;width:calc(100% - 24px);padding:16px;font-size:15px}
-.holdbtn i{position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(255,255,255,.28)}
-.holdbtn span{position:relative}
-.rate{display:flex;justify-content:space-between;margin:14px 16px 0;font-size:11.5px;color:rgba(255,255,255,.32)}
-.owned{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
-.ow{border-radius:13px;border:1px solid var(--line);background:var(--card);padding:10px 4px 8px;text-align:center;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;min-height:104px;justify-content:center;color:#fff}
-.ow.on{border-color:var(--em);box-shadow:0 0 0 2px rgba(16,185,129,.22)}
-.ow small{font-size:10px;color:rgba(255,255,255,.5);line-height:1.2}
+.podium{display:grid;grid-template-columns:1fr 1.18fr 1fr;align-items:end;gap:8px;margin:8px 12px 0;padding:22px 8px 0;border-radius:22px;background:radial-gradient(90% 70% at 50% 100%,rgba(212,175,55,.12),rgba(212,175,55,0) 70%),#070707;border:1px solid rgba(212,175,55,.14);overflow:hidden}
+.pod{display:flex;flex-direction:column;align-items:center;text-align:center;gap:5px;cursor:pointer;min-width:0}
+.pod .nm{display:flex;align-items:center;gap:4px;max-width:100%;justify-content:center;overflow:hidden}
+.pod .nm .pname{overflow:hidden;text-overflow:ellipsis}
+.pod .bl{font-size:12px;font-weight:700;color:var(--em)}
+.pod .step{width:100%;border-radius:12px 12px 0 0;margin-top:8px;display:flex;align-items:flex-start;justify-content:center;padding-top:8px;font-size:22px;font-weight:700}
+.pod.p1 .step{height:74px;background:linear-gradient(180deg,rgba(212,175,55,.32),rgba(212,175,55,.06));color:var(--gold)}
+.pod.p2 .step{height:50px;background:linear-gradient(180deg,rgba(203,213,225,.2),rgba(203,213,225,.04));color:#cbd5e1}
+.pod.p3 .step{height:36px;background:linear-gradient(180deg,rgba(184,115,51,.26),rgba(184,115,51,.05));color:#e0a370}
+.weekly{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:10px;background:rgba(212,175,55,.14);border:1px solid rgba(212,175,55,.3);font-size:9.5px;font-weight:700;color:var(--gold);white-space:nowrap}
+.lbtools{display:flex;gap:8px;margin:14px 12px 4px}
+.lbtools .inp{padding:10px 14px;font-size:13px;border-radius:12px}
+.rows{margin:6px 12px 0;border-radius:16px;border:1px solid var(--line);background:var(--card);overflow:hidden}
+.row{display:flex;align-items:center;gap:11px;padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer;transition:background .15s}
+.row:last-child{border-bottom:none}
+.row:hover{background:rgba(255,255,255,.03)}
+.row .rk{width:28px;font-size:13px;font-weight:700;color:rgba(255,255,255,.35);text-align:center;flex-shrink:0}
+.row .ri{flex:1;min-width:0}
+.row .rn{display:flex;align-items:center;gap:6px;min-width:0}
+.row .rn .pname{overflow:hidden;text-overflow:ellipsis}
+.row .rv{font-size:13.5px;font-weight:700;color:var(--em);white-space:nowrap}
+.row .rv.zero{color:#f87171}
+.row.me{background:rgba(16,185,129,.07);box-shadow:inset 3px 0 0 var(--em)}
+.row.flash{animation:rowFlash 1.4s ease-out}
+@keyframes rowFlash{0%,30%{background:rgba(16,185,129,.25)}100%{background:rgba(16,185,129,.07)}}
+.pin{position:sticky;bottom:0;z-index:4;padding:10px 12px 12px;background:linear-gradient(to top,var(--bg) 70%,rgba(5,5,5,0))}
+.pin .rows{margin:0;border-color:rgba(16,185,129,.28)}
+.gapdots{text-align:center;color:rgba(255,255,255,.2);letter-spacing:.4em;padding:6px 0;font-size:13px}
+.hallnote{margin:4px 14px 12px;font-size:12px;font-style:italic;color:rgba(255,255,255,.34);line-height:1.5}
+.hallnote.red{color:rgba(248,113,113,.62)}
+.story{margin:0 12px 10px;padding:16px;border-radius:18px;position:relative;overflow:hidden}
+.story.fame{border:1px solid rgba(212,175,55,.22);background:linear-gradient(150deg,rgba(212,175,55,.1),rgba(212,175,55,.015) 60%),#080808}
+.story.shame{border:1px solid rgba(239,68,68,.22);background:linear-gradient(150deg,rgba(239,68,68,.1),rgba(239,68,68,.015) 60%),#080808}
+.st-top{display:flex;align-items:center;gap:10px;cursor:pointer}
+.st-who{flex:1;min-width:0}
+.st-when{font-size:10px;color:rgba(255,255,255,.28);white-space:nowrap}
+.story .big{font-size:34px;font-weight:700;line-height:1;margin:14px 0 6px;letter-spacing:-.01em}
+.story.fame .big{color:var(--gold)}
+.story.shame .big{color:#f87171}
+.story .kind{font-size:9.5px;letter-spacing:.18em;text-transform:uppercase;font-weight:700}
+.story.fame .kind{color:rgba(212,175,55,.75)}
+.story.shame .kind{color:rgba(248,113,113,.75)}
+.story .tale{font-size:13.5px;line-height:1.55;color:rgba(255,255,255,.72);margin-top:4px}
+.story .foot{display:flex;align-items:center;gap:8px;margin-top:12px}
+.gchip{font-size:10.5px;padding:3px 9px;border-radius:9px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.09);color:rgba(255,255,255,.55)}
+.story .ghost{position:absolute;right:-10px;bottom:-24px;font-size:110px;opacity:.06;pointer-events:none}
+.featured{margin:6px 12px 0;padding:18px;border-radius:20px;border:1px solid rgba(16,185,129,.22);background:radial-gradient(100% 90% at 100% 0%,rgba(16,185,129,.14),rgba(16,185,129,0) 60%),#070707}
+.featured .fl{font-size:9px;letter-spacing:.2em;text-transform:uppercase;color:var(--em);margin-bottom:12px}
+.ftop{display:flex;align-items:center;gap:13px}
+.gt{font-size:10px;font-weight:700;letter-spacing:.1em;padding:2px 7px;border-radius:6px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);color:rgba(255,255,255,.55)}
+.fname{font-size:20px;font-weight:700;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.fsub{font-size:11.5px;color:rgba(255,255,255,.35);margin-top:3px}
+.fdesc{font-size:12.5px;font-style:italic;color:rgba(255,255,255,.45);margin:12px 0;line-height:1.5}
+.glist{margin:6px 12px 0}
+.gr{display:flex;align-items:center;gap:12px;padding:12px;border-radius:15px;border:1px solid var(--line);background:var(--card);margin-bottom:8px;cursor:pointer}
+.gr .gi{flex:1;min-width:0}
+.gr .gn{display:flex;align-items:center;gap:6px;font-size:14.5px;font-weight:700}
+.gr .gn span.t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gr .gs{font-size:11px;color:rgba(255,255,255,.32);margin-top:3px}
+.gr .bar{height:4px;margin-top:8px}
+.glock{width:11px;height:11px;stroke:var(--amber);fill:none;stroke-width:1.8;flex-shrink:0}
+.unl{font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--em);font-weight:700}
+.btn.state{min-width:78px}
+.create{margin:4px 12px 0;padding:14px;border-radius:15px;border:1px dashed rgba(255,255,255,.14);display:flex;align-items:center;gap:12px;cursor:pointer;color:rgba(255,255,255,.55);font-size:13px;width:calc(100% - 24px);background:none;text-align:left}
+.create b{width:40px;height:40px;border-radius:12px;background:rgba(255,255,255,.05);display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:400}
+.ps-top{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;padding:4px 0 6px}
+.ps-stats{display:flex;justify-content:center;gap:28px;margin:14px 0 4px}
+.ps-v{font-size:18px;font-weight:700}
+.ps-l{font-size:8.5px;letter-spacing:.16em;text-transform:uppercase;color:rgba(255,255,255,.26);margin-top:3px}
+.tog{display:flex;align-items:center;gap:12px;padding:13px 14px;border-radius:13px;border:1px solid var(--line);background:var(--card);margin-top:14px;cursor:pointer}
+.tog .tx{flex:1}.tog .tx b{font-size:13.5px;display:block}.tog .tx span{font-size:11px;color:rgba(255,255,255,.34)}
+.switch{width:44px;height:26px;border-radius:13px;background:rgba(255,255,255,.12);position:relative;transition:background .2s;flex-shrink:0}
+.switch::after{content:'';position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .2s}
+.switch.on{background:var(--em)}.switch.on::after{transform:translateX(18px)}
+.fld{margin-top:14px}
+/* ── AURA leaderboard ── */
+#p-lb .throne{text-align:center;padding:26px 12px 6px}
+#p-lb .crown{font-size:26px;color:#ffd97a;text-shadow:0 0 18px rgba(212,175,55,.9);height:30px}
+#p-lb .tf{display:flex;justify-content:center;margin-top:4px;animation:lbFloat 6s ease-in-out infinite;cursor:pointer}
+@keyframes lbFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+#p-lb .tn{margin-top:18px;cursor:pointer;line-height:1.1}
+#p-lb .tb2{margin-top:8px;display:flex;justify-content:center;gap:8px;align-items:center;min-height:4px}
+#p-lb .weekly{font-size:10px;padding:3px 8px;border-radius:10px;background:rgba(212,175,55,.12);border:1px solid rgba(212,175,55,.3);color:var(--gold)}
+#p-lb .trk{margin-top:14px;font-size:12px;letter-spacing:.22em;text-transform:uppercase;color:rgba(255,224,138,.8)}
+#p-lb .tbal{margin-top:4px;font-size:50px;font-weight:700;letter-spacing:-.02em;color:#fff9ea;text-shadow:0 0 22px rgba(212,175,55,.4);font-variant-numeric:tabular-nums}
+#p-lb .tbal small{font-size:15px;color:rgba(255,255,255,.3);font-weight:400;margin-left:6px;letter-spacing:.06em}
+#p-lb .duo{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:20px 12px 0}
+#p-lb .runner{position:relative;text-align:center;padding:20px 8px 16px;border-radius:22px;overflow:hidden;cursor:pointer;border:1px solid rgba(255,255,255,.06);background:rgba(8,8,8,.55);display:flex;flex-direction:column;align-items:center}
+#p-lb .runner::before{content:'';position:absolute;inset:0;background:radial-gradient(70% 55% at 50% 30%,var(--glow) 0,transparent 75%);animation:lbBreathe 5.5s ease-in-out infinite;pointer-events:none}
+@keyframes lbBreathe{0%,100%{opacity:.8}50%{opacity:1}}
+#p-lb .runner>*{position:relative}
+#p-lb .rrk{margin-top:12px;font-size:10.5px;letter-spacing:.2em;text-transform:uppercase;color:rgba(255,224,138,.7)}
+#p-lb .rnm{margin-top:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#p-lb .rbal{margin-top:6px;font-size:18px;font-weight:700;color:#fff4d6;font-variant-numeric:tabular-nums}
+.lbrows{margin:6px 12px 0}
+.lrow{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:16px;margin-bottom:4px;cursor:pointer;background:linear-gradient(90deg,var(--glow,transparent) 0,transparent 70%);transition:transform .15s}
+.lrow:active{transform:scale(.985)}
+.lrow .rk{width:28px;font-size:13px;font-weight:700;color:rgba(255,255,255,.35);text-align:center;flex-shrink:0}
+.lrow .ri{flex:1;min-width:0}
+.lrow .rn{display:flex;align-items:center;gap:6px;min-width:0}
+.lrow .rn .pname{overflow:hidden;text-overflow:ellipsis}
+.lrow .rv{font-size:14px;font-weight:700;color:rgba(255,244,214,.85);white-space:nowrap;font-variant-numeric:tabular-nums}
+.lrow .rv.zero{color:#f87171}
+.lrow.me{outline:1px solid rgba(255,255,255,.16);opacity:1!important}
+.lrow.flash{animation:rowFlash 1.4s ease-out}
+.lbpin{position:fixed;left:50%;bottom:calc(76px + env(safe-area-inset-bottom));z-index:6;width:min(596px,calc(100% - 24px));transform:translate(-50%,40px);opacity:0;pointer-events:none;transition:transform .3s cubic-bezier(.2,1,.3,1),opacity .2s}
+.lbpin.on{transform:translate(-50%,0);opacity:1;pointer-events:auto}
+.lbpin .lrow{margin:0;background:linear-gradient(90deg,var(--glow,transparent) 0,rgba(12,12,12,.95) 70%),#0c0c0c;box-shadow:0 10px 40px rgba(0,0,0,.7)}
+.app.aura-open .lbpin{opacity:0;pointer-events:none}
+/* someone's aura screen */
+.aurascr{position:fixed;inset:0;z-index:40;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;opacity:0;pointer-events:none;transition:opacity .35s}
+.app.aura-open .aurascr{opacity:1;pointer-events:auto}
+.app.aura-open .scroll,.app.aura-open .dock{opacity:0;pointer-events:none;transition:opacity .35s}
+.aurascr .ax{position:absolute;top:calc(14px + env(safe-area-inset-top));right:14px;width:42px;height:42px;border-radius:50%;background:rgba(12,12,12,.7);border:1px solid rgba(255,255,255,.12);font-size:18px;color:rgba(255,255,255,.7);cursor:pointer}
+.aurascr .af{display:flex;justify-content:center;animation:lbFloat 6s ease-in-out infinite}
+.aurascr .an{margin-top:20px;line-height:1.1}
+.aurascr .ab{margin-top:8px;min-height:4px}
+.aurascr .ark{margin-top:18px;font-size:20px;font-weight:600;color:#f0d27a;text-shadow:0 0 16px rgba(212,175,55,.35)}
+.aurascr .ark sup{font-size:.6em}
+.aurascr .abal{margin-top:2px;font-size:64px;font-weight:700;letter-spacing:-.02em;color:#fff9ea;text-shadow:0 0 22px rgba(212,175,55,.4);font-variant-numeric:tabular-nums}
+.aurascr .abal small{font-size:17px;color:rgba(255,255,255,.3);font-weight:400;margin-left:8px;letter-spacing:.06em}
+.aurascr .aflex{margin-top:8px;font-size:13px;color:rgba(255,255,255,.42);min-height:18px}
+.aurascr .btn{margin-top:22px}
+@media(min-width:760px){#p-lb .tbal{font-size:72px}.aurascr .abal{font-size:104px}#p-lb .duo{max-width:620px;margin-left:auto;margin-right:auto}}
 @media(min-width:900px){
-  .igrid{grid-template-columns:repeat(4,1fr);padding:8px 20px 0;gap:12px}
-  .fbar{padding:12px 20px 2px}
-  .mtools{padding:12px 22px 4px}
-  .pgrid{grid-template-columns:1fr 1fr;padding:10px 20px 0}
-  .convwrap{max-width:520px;margin:0 auto}
+  .twocol{column-count:2;column-gap:14px;padding:0 12px}
+  .twocol .story{margin:0 0 14px;break-inside:avoid;display:inline-block;width:100%}
+  .podium{max-width:620px;margin-left:auto;margin-right:auto}
+  .lbwrap{max-width:620px;margin:0 auto}
+  .gwrap{max-width:760px;margin:0 auto}
 }
 `;
 
-let tab = 'packs', cat = '', rar = '', mineOnly = false, listings = [], owned = null, pickO = 0, meCos = null;
+let tab = 'lb', lb = null, fame = null, shame = null, guilds = null, mine = null;
+const cosByName = {};
 
-export async function renderShop(app, opts = {}) {
-  mineOnly = !!opts.filterMine; tab = opts.tab || (opts.filterMine ? 'market' : 'packs'); owned = null; packScene = null; packTimers = []; packMeta = null;
+export function renderSocial(app, data) {
+  if (data && data.tab) tab = data.tab;
+  lb = fame = shame = guilds = null; mine = undefined; scene = null; focus = null;
   app.innerHTML = `<style>${STYLE}</style>
-  <div class="scroll" id="shscroll"><div class="wrap">
-    <div class="top2"><h1>Shop</h1>${balanceHTML()}</div>
-    <div class="tabs" id="shtabs">
-      <button class="tb gold" data-t="packs">Packs</button>
-      <button class="tb" data-t="market">Market</button>
-      <button class="tb" data-t="convert">Convert CC → A</button>
+  <div class="scroll" id="sscroll"><div class="wrap">
+    <div class="top2"><h1>Social</h1>${balanceHTML()}</div>
+    <div class="tabs" id="stabs">
+      <button class="tb" data-t="lb">Leaderboard</button>
+      <button class="tb" data-t="guilds">Guilds</button>
+      <button class="tb gold" data-t="fame">Hall of Fame</button>
+      <button class="tb red" data-t="shame">Hall of Shame</button>
     </div>
-    <section class="pane" id="p-market">
-      <div class="fbar" id="cats"></div>
-      <div class="fbar" id="rars" style="padding-top:6px"></div>
-      <div class="mtools"><span id="count"></span><div class="seg"><button data-v="all">All listings</button><button data-v="mine">Mine</button></div></div>
-      <div class="igrid" id="grid"></div>
-      <div style="padding:14px 12px 18px"><button class="btn block" id="sellBtn">+ List one of your items</button></div>
-    </section>
-    <section class="pane" id="p-packs">
-      <div class="packnote">The shop never sells cosmetics directly. Open a pack, or buy what other players are selling. Duplicates refund A.</div>
-      <div class="pgrid" id="packs"></div><div style="height:18px"></div>
-    </section>
-    <section class="pane" id="p-convert"><div class="convwrap">
-      <div class="cv">
-        <div class="lbl">You give</div>
-        <div class="cv-row"><div class="cv-in"><input class="inp" id="cvIn" inputmode="numeric" value="1,000"></div><span style="font-size:13px;color:rgba(255,255,255,.35)">CC</span></div>
-        <div class="chips"><button data-p=".25">25%</button><button data-p=".5">50%</button><button data-p=".75">75%</button><button data-p="1">All</button></div>
-        <div class="cv-arrow"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg></div>
-        <div class="lbl">You get</div>
-        <div class="cv-out"><div class="big"><span class="coin">A</span><span id="cvOut">1</span></div><div class="lft" id="cvLeft"></div></div>
-      </div>
-      <div class="rate"><span>Rate · 1,000 CC = 1 A</span><span id="cvAfter"></span></div>
-      <div class="warn"><b>⚠️</b><div><strong>This is one-way. Forever.</strong>Tokens can never be turned back into credits. They don't gamble, they don't get lost — they only buy cosmetics.</div></div>
-      <button class="btn gold holdbtn" id="cvGo"><i></i><span>Hold to convert</span></button>
-      <div style="height:18px"></div>
-    </div></section>
+    <section class="pane" id="p-lb"></section>
+    <section class="pane" id="p-fame"></section>
+    <section class="pane" id="p-shame"></section>
+    <section class="pane" id="p-guilds"></section>
+    <div style="height:14px"></div>
   </div></div>
-  ${dockHTML('shop')}
-  ${sheetHTML('shItem', '', '<div id="itBody"></div>', '<span id="itFoot" style="display:contents"></span>')}
-  ${sheetHTML('shSell', 'List an item', `<div class="lbl">Pick something you own</div><div class="owned" id="owned"></div>
-    <div class="lbl" style="margin-top:16px">You receive (A)</div><input class="inp" id="sellPrice" inputmode="numeric" value="10" style="font-size:22px;font-weight:700">
-    <div class="receipt" id="sellRc"></div>
-    <p style="font-size:11px;color:rgba(255,255,255,.28);margin-top:10px;font-style:italic">The house adds 15% on top for the buyer. You always get exactly what you list.</p>`,
-    '<button class="btn" data-close>Cancel</button><button class="btn em" id="sellGo">List it</button>')}`;
+  ${dockHTML('social')}
+  <div class="aurascr" id="auraScr"><button class="ax" id="auraX" aria-label="Close">✕</button><div id="auraBody"></div></div>
+  ${sheetHTML('shPlayer', 'Player', '<div id="psBody"></div>', '<span id="psFoot" style="display:contents"></span>')}
+  ${sheetHTML('shCreate', 'Start a guild', `
+    <div class="lbl">Name</div><input class="inp" id="cgName" maxlength="64" placeholder="High Rollers Club">
+    <div class="fld"><div class="lbl">Tag · up to 8 letters</div><input class="inp" id="cgTag" maxlength="8" placeholder="HRC" style="text-transform:uppercase;letter-spacing:.12em"></div>
+    <div class="fld"><div class="lbl">Description</div><textarea class="inp" id="cgDesc" rows="3" maxlength="256" style="resize:none;line-height:1.45" placeholder="What you're about"></textarea></div>
+    <div class="tog" id="cgPriv"><div class="tx"><b>Private guild</b><span>New members need your approval</span></div><div class="switch" id="cgSw"></div></div>
+    <p style="font-size:11.5px;color:rgba(255,255,255,.32);margin-top:12px;line-height:1.5">Chat, donations and friendly challenges unlock once members fund the guild to 15,000 CC.</p>`,
+    '<button class="btn" data-close>Cancel</button><button class="btn em" id="cgGo">Create guild</button>')}`;
   bindNav(app); bindBalance();
-  opener = createPackOpener({
-    api, preview,
-    getA: () => Number(store.aBalance),
-    setA: (a) => { updateBalance({ a_balance: a }); emitBalance(); owned = null; },
-    onClose: () => { if (tab === 'packs') { packMeta = packMeta && { ...packMeta, recent: packMeta.recent }; api.get('/shop/packs/recent').then((r) => { if (packMeta) packMeta.recent = r.pulls; if (tab === 'packs') paintPacks(); }).catch(() => paintPacks()); } },
-    toast,
-  });
-  onLeave(() => { opener?.destroy(); opener = null; stopPacksFx(); });
-  document.querySelectorAll('#shtabs [data-t]').forEach((b) => b.addEventListener('click', () => go(b.dataset.t)));
-  document.querySelectorAll('.seg [data-v]').forEach((b) => b.addEventListener('click', () => { mineOnly = b.dataset.v === 'mine'; paintSeg(); paintGrid(); }));
-  $('sellBtn').addEventListener('click', openSell);
-  $('sellPrice').addEventListener('input', paintSell);
-  $('sellGo').addEventListener('click', submitSell);
-  wireConvert();
-  api.get(`/profile/${encodeURIComponent(store.user?.username || '')}`).then((p) => { meCos = p.equipped; }).catch(() => {});
+  document.querySelectorAll('#stabs [data-t]').forEach((b) => b.addEventListener('click', () => go(b.dataset.t)));
+  $('cgPriv').addEventListener('click', () => $('cgSw').classList.toggle('on'));
+  $('cgTag').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/\s/g, ''); });
+  $('cgGo').addEventListener('click', createGuild);
+  $('auraX').addEventListener('click', closeAura);
   go(tab);
 }
+
 function go(t) {
   tab = t;
-  document.querySelectorAll('#shtabs [data-t]').forEach((x) => x.classList.toggle('on', x.dataset.t === t));
+  document.querySelectorAll('#stabs [data-t]').forEach((x) => {
+    x.classList.toggle('on', x.dataset.t === t);
+    if (x.dataset.t === t) x.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  });
   document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.id === `p-${t}`));
-  if ($('shscroll')) $('shscroll').scrollTop = 0;
-  if (t !== 'packs') stopPacksFx();
-  if (t === 'market') { paintFilters(); paintSeg(); loadListings(); }
-  if (t === 'packs') paintPacks();
-  if (t === 'convert') paintConvert();
+  if ($('sscroll')) $('sscroll').scrollTop = 0;
+  if (t !== 'lb') { closeAura(); scene?.stop(); scene = null; pinObs?.disconnect(); $('lbPin')?.remove(); }
+  if (t === 'lb') return renderLB();
+  if (t === 'fame' || t === 'shame') return renderHall(t);
+  return renderGuilds();
 }
+const loading = (el) => { el.innerHTML = '<div class="page-load" style="padding:40px">Loading…</div>'; };
 
-// ── preview of an item (same rules as profile) ──────────────────────────────
-const me = () => store.user?.username || 'You';
-function preview(it, big) {
-  const k = big ? 1.35 : 0.95;
-  if (it.category === 'avatar_frame') return renderAvatarFrame(it, 74 * k, `<span class="av-initial" style="font-size:${Math.round(21 * k)}px">${esc(me().slice(0, 1).toUpperCase())}</span>`);
-  if (['name_aura', 'name_color', 'name_font'].includes(it.category)) return playerName(me(), [it], big ? 30 : 21);
-  if (it.category === 'status_title') return `<span style="font-size:${big ? 20 : 14}px;font-style:italic;color:rgba(255,255,255,.62);padding:0 10px;text-align:center">"${esc(it.name)}"</span>`;
-  if (it.category === 'win_effect') return fxPreviewHTML(it.preview_key, big ? 170 : 132);
-  if (it.category === 'profile_backdrop') return backdropPreviewHTML(it.preview_key, big ? 170 : 132, playerFrame(me(), meCos, big ? 40 : 32));
-  return `<div style="transform:scale(${big ? 1.8 : 1.3})">${renderCosmeticPreview(it).innerHTML}</div>`;
-}
-function tryOn(it) {
-  if (it.category === 'win_effect') {
-    return `${fxPreviewHTML(it.preview_key, 270)}<div style="font-size:12px;color:rgba(255,255,255,.45);margin-top:6px">Plays full screen when you win ${BIG_WIN_MULTIPLIER}× your bet or ${fmt(BIG_WIN_AMOUNT)} CC or more,<br>and flashes next to your name in the live ticker.</div>`;
+// ── leaderboard (the AURA update) ───────────────────────────────────────────
+// #1 sits on a throne lit by their own aura; #2 and #3 glow in theirs; every
+// row below is lit by its player's aura and gets darker the lower it ranks.
+let scene = null, focus = null, pinObs = null;
+const lightOf = (p) => auraLight(equippedMap(p?.cosmetics));
+const glowOf = (p, a) => { const L = lightOf(p); return `rgba(${L.rgb.join(',')},${Math.max(0, a * L.power).toFixed(3)})`; };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ordinal = (n) => { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return s[(v - 20) % 10] || s[v] || s[0]; };
+const wideLB = () => innerWidth >= 760;
+
+async function renderLB() {
+  const host = $('p-lb');
+  if (!lb) {
+    loading(host);
+    try { lb = await api.get('/social/leaderboard'); } catch (err) { host.innerHTML = `<div class="empty">${esc(err.message)}</div>`; return; }
+    lb.leaderboard.forEach((r) => { cosByName[r.username] = r.cosmetics; });
+    if (lb.me) cosByName[lb.me.username] = lb.me.cosmetics;
   }
-  if (it.category === 'profile_backdrop') {
-    const cur = { ...(meCos || {}) }, title = meCos?.status_title?.name || '';
-    return `<div style="position:relative;width:100%;max-width:320px;border-radius:16px;overflow:hidden;padding:22px 14px 18px;display:flex;flex-direction:column;align-items:center;gap:6px">${backdropFillHTML(it.preview_key)}
-      <div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:6px">${playerFrame(me(), cur, 82)}${playerName(me(), cur, 24)}
-      ${title ? `<div style="font-size:12px;font-style:italic;color:rgba(255,255,255,.7);text-shadow:0 1px 6px #000">"${esc(title)}"</div>` : ''}</div></div>`;
-  }
-  const cos = { ...(meCos || {}) };
-  if (it.category !== 'status_title' && it.category !== 'custom_emoji') cos[it.category] = it;
-  const title = it.category === 'status_title' ? it.name : (meCos?.status_title?.name || '');
-  return `${playerFrame(me(), cos, 82)}<div style="display:flex;align-items:center;gap:7px;margin-top:8px">${playerName(me(), cos, 24)}${playerBadge(cos)}</div>
-    ${title ? `<div style="font-size:12px;font-style:italic;color:rgba(255,255,255,.4)">"${esc(title)}"</div>` : ''}
-    ${it.category === 'custom_emoji' ? `<div style="margin-top:8px;padding:8px 14px;border-radius:14px;background:rgba(255,255,255,.06);font-size:14px">gg ${renderCosmeticPreview(it).innerHTML}</div>` : ''}`;
-}
-
-// ── market ──────────────────────────────────────────────────────────────────
-function paintFilters() {
-  $('cats').innerHTML = CATS.map(([k, n]) => `<button class="fc${k === cat ? ' on' : ''}" data-c="${k}">${n}</button>`).join('');
-  $('rars').innerHTML = `<button class="fc${!rar ? ' on' : ''}" data-r="">Any rarity</button>` + RARS.map((r) => `<button class="fc${r === rar ? ' on' : ''}" data-r="${r}"><i style="background:${RARITY_COLORS[r]}"></i>${r}</button>`).join('');
-  document.querySelectorAll('#cats [data-c]').forEach((b) => b.addEventListener('click', () => { cat = b.dataset.c; paintFilters(); loadListings(); }));
-  document.querySelectorAll('#rars [data-r]').forEach((b) => b.addEventListener('click', () => { rar = b.dataset.r; paintFilters(); loadListings(); }));
-}
-function paintSeg() { document.querySelectorAll('.seg [data-v]').forEach((x) => x.classList.toggle('on', (x.dataset.v === 'mine') === mineOnly)); }
-async function loadListings() {
-  $('grid').innerHTML = '<div class="page-load" style="grid-column:1/-1;padding:30px">Loading…</div>';
-  const q = new URLSearchParams(); if (cat) q.set('category', cat); if (rar) q.set('rarity', rar);
-  try { listings = (await api.get(`/shop/listings${q.toString() ? `?${q}` : ''}`)).listings || []; }
-  catch (err) { $('grid').innerHTML = `<div class="empty" style="grid-column:1/-1">${esc(err.message)}</div>`; return; }
-  paintGrid();
-}
-function paintGrid() {
-  const list = mineOnly ? listings.filter((l) => l.seller === me()) : listings;
-  $('count').textContent = `${list.length} listing${list.length === 1 ? '' : 's'} · cheapest first`;
-  $('grid').innerHTML = list.length ? list.map((it, i) => {
-    const rc = RARITY_COLORS[it.rarity] || '#9ca3af';
-    return `<button class="it" data-i="${i}" style="--rc:${rc}">${it.seller === me() ? '<span class="mine-tag">Yours</span>' : ''}
-      <div class="pv" style="background:radial-gradient(80% 90% at 50% 100%,${hexA(rc, .16)},transparent 70%)">${preview(it)}</div>
-      <div class="bd"><div class="nm">${esc(it.name)}</div><div class="ct">${CATEGORY_LABELS[it.category] || ''} · <span style="color:${rc}">${esc(it.rarity)}</span></div>
-      <div class="sl">by ${esc(it.seller)}</div>
-      <div class="price"><i class="coin">A</i>${fmt(it.buyer_price_a)}</div></div></button>`;
-  }).join('') : `<div class="empty" style="grid-column:1/-1">${mineOnly ? 'You have nothing listed.' : 'Nothing listed in this filter right now.'}</div>`;
-  $('grid').querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => openItem(list[Number(b.dataset.i)])));
-}
-function openItem(it) {
-  const rc = RARITY_COLORS[it.rarity] || '#9ca3af', mine = it.seller === me(), cost = it.buyer_price_a, A = Number(store.aBalance);
-  $('shItem').querySelector('h2').textContent = it.name;
-  $('itBody').innerHTML = `<div class="tryon" style="background:radial-gradient(90% 80% at 50% 0%,${hexA(rc, .18)},transparent 70%),#080808;border:1px solid ${hexA(rc, .25)}">
-      <div class="l2">${it.category === 'custom_emoji' ? 'In guild chat' : 'On you'}</div>${tryOn(it)}</div>
-    <div class="cmp"><div><span>Category</span><b>${CATEGORY_LABELS[it.category] || ''}</b></div><div><span>Rarity</span><b style="color:${rc}">${esc(it.rarity)}</b></div></div>
-    ${mine
-      ? `<div class="receipt"><div><span>Listed for</span><span>${fmt(it.price_a)} A</span></div><div><span>Buyers pay</span><span>${fmt(cost)} A</span></div><div class="tot"><span>You receive</span><span style="color:var(--gold)">${fmt(it.price_a)} A</span></div></div>`
-      : `<div class="receipt"><div><span>Seller gets</span><span>${fmt(it.price_a)} A</span></div><div><span>House cut · 15%</span><span>${fmt(cost - it.price_a)} A</span></div>
-         <div class="tot"><span>You pay</span><span style="color:var(--gold)">${fmt(cost)} A</span></div>
-         ${A >= cost ? `<div><span>Balance after</span><span>${fmt(A - cost)} A</span></div>` : `<div><span>You have</span><span style="color:#f87171">${fmt(A)} A</span></div>`}</div>`}`;
-  $('itFoot').innerHTML = mine
-    ? '<button class="btn" data-close>Close</button><button class="btn red" id="cancelL">Cancel listing</button>'
-    : `<button class="btn" data-close>Close</button><button class="btn em" id="buyGo" ${A < cost ? 'disabled' : ''}>${A < cost ? `Need ${fmt(cost - A)} more A` : `Buy for ${fmt(cost)} A`}</button>`;
-  openSheet('shItem');
-  $('buyGo')?.addEventListener('click', async () => {
-    $('buyGo').disabled = true;
-    try {
-      const r = await api.post(`/shop/listings/${it.id}/buy`);
-      updateBalance({ a_balance: r.a_balance }); emitBalance();
-      closeSheets(); toast(`Bought ${it.name} · it's in your cosmetics`, 'gold');
-      listings = listings.filter((x) => x.id !== it.id); paintGrid(); owned = null;
-    } catch (err) { toast(err.message || 'Purchase failed', 'red'); $('buyGo').disabled = false; }
-  });
-  $('cancelL')?.addEventListener('click', async () => {
-    try { await api.delete(`/shop/listings/${it.id}`); closeSheets(); toast('Listing cancelled'); listings = listings.filter((x) => x.id !== it.id); paintGrid(); owned = null; }
-    catch (err) { toast(err.message || 'Failed to cancel', 'red'); }
-  });
-}
-
-// ── sell ────────────────────────────────────────────────────────────────────
-async function openSell() {
-  if (!owned) {
-    try { owned = ((await api.get(`/profile/${encodeURIComponent(me())}/cosmetics`)).cosmetics || []).filter((c) => !c.is_equipped); }
-    catch (err) { toast(err.message || 'Could not load your items', 'red'); return; }
-  }
-  if (!owned.length) { toast('Nothing to sell — unequip something or open a pack first'); return; }
-  pickO = 0; $('sellPrice').value = TYPICAL[owned[0].rarity] || 10;
-  paintSell(); openSheet('shSell');
-}
-function paintSell() {
-  $('owned').innerHTML = owned.map((o, i) => `<button class="ow${i === pickO ? ' on' : ''}" data-o="${i}"><div style="transform:scale(.7);height:58px;display:flex;align-items:center">${preview(o)}</div>
-    <small>${esc(o.name)}<br><span style="color:${RARITY_COLORS[o.rarity]}">${esc(o.rarity)}</span></small></button>`).join('');
-  $('owned').querySelectorAll('[data-o]').forEach((e) => e.addEventListener('click', () => { pickO = Number(e.dataset.o); $('sellPrice').value = TYPICAL[owned[pickO].rarity] || 10; paintSell(); }));
-  const p = amountOf($('sellPrice').value), o = owned[pickO];
-  $('sellRc').innerHTML = `<div><span>You receive</span><span>${fmt(p)} A</span></div><div><span>Buyer pays</span><span>${fmt(Math.ceil(p * 1.15))} A</span></div>
-    <div><span>Typical ${esc(o.rarity)} price</span><span>${Math.round((TYPICAL[o.rarity] || 10) * 0.8)}–${Math.round((TYPICAL[o.rarity] || 10) * 1.4)} A</span></div>`;
-  $('sellGo').disabled = !p;
-}
-async function submitSell() {
-  const o = owned[pickO], p = amountOf($('sellPrice').value); if (!o || !p) return;
-  $('sellGo').disabled = true;
-  try {
-    await api.post('/shop/listings', { user_cosmetic_id: o.user_cosmetic_id, price_a: p });
-    closeSheets(); toast(`Listed ${o.name} for ${fmt(p)} A`, 'em');
-    owned.splice(pickO, 1); mineOnly = true; cat = ''; rar = ''; paintFilters(); paintSeg(); loadListings();
-  } catch (err) { toast(err.message || 'Failed to list', 'red'); }
-  $('sellGo').disabled = false;
-}
-
-// ── packs (the AURA update) ─────────────────────────────────────────────────
-// Cheapest first; the Exotic Crate waits at the bottom and its light grows as
-// you scroll toward it. Every crate floats, rattles every few seconds and
-// cracks its lid when touched — but only the buttons open a pack.
-const PACK_LOOK = { size: { starter: 92, high_roller: 104, epic_cache: 116, exotic_crate: 170 },
-  every: { starter: [5200, 8000], high_roller: [4200, 6500], epic_cache: [3500, 5500], exotic_crate: [2200, 3600] } };
-const RARITY_ORDER = ['Common', 'Rare', 'Epic', 'Legendary', 'Exotic'];
-let packScene = null, packTimers = [], packMeta = null;
-const hexRgb = (h) => { const n = parseInt(String(h).slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
-const agoShort = (iso) => { const m = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
-const crate = (pk, i) => `<div class="crate" id="crate${i}"><div class="bx"></div><div class="lid"></div><div class="leak"></div><div class="band"></div><div class="emb">${pk.em}</div></div>`;
-
-// the best thing each pack can drop, rendered on your own name when it's a name cosmetic
-function bestDrop(pk, catalog) {
-  const top = RARITY_ORDER.filter((r) => pk.odds[r]).pop();
-  const pool = (catalog || []).filter((c) => c.rarity === top);
-  const pick = (cat) => { const l = pool.filter((c) => c.category === cat); return l.length ? l[Math.floor(Math.random() * l.length)] : null; };
-  const item = pick('name_aura') || pick('name_color') || pick('name_font') || pick('avatar_frame') || pool[0] || null;
-  return { top, pct: pk.odds[top], item };
-}
-function bestHTML(b) {
-  const me = store.user?.username || 'You', rc = RARITY_COLORS[b.top] || '#9ca3af';
-  let sample = `<span style="font-size:15px;color:${rc}">${esc(b.item?.name || b.top)}</span>`;
-  if (b.item && ['name_aura', 'name_color', 'name_font'].includes(b.item.category)) sample = playerName(me, { [b.item.category]: b.item }, 22);
-  else if (b.item && b.item.category === 'avatar_frame') sample = `${playerFrame(me, { avatar_frame: b.item }, 30)}<span style="font-size:14px">${esc(b.item.name)}</span>`;
-  return `<div class="best"><div class="bl">Best drop</div><div class="bn">${sample}</div>
-    <div class="bi">${b.item ? esc(b.item.name) : ''}<span class="rar" style="color:${rc};background:${rc}1f;border:1px solid ${rc}55">${b.top}</span>${b.pct}% chance</div></div>`;
-}
-
-async function paintPacks() {
-  if (!$('packs')) return;            // page already left
-  stopPacksFx();
-  const A = Number(store.aBalance);
-  if (!packMeta) {
-    const [cat, rec] = await Promise.allSettled([api.get('/shop/catalog'), api.get('/shop/packs/recent')]);
-    packMeta = { catalog: cat.status === 'fulfilled' ? cat.value.items : [], recent: rec.status === 'fulfilled' ? rec.value.pulls : {} };
-    packMeta.best = PACKS.map((pk) => bestDrop(pk, packMeta.catalog));
-  }
-  if (tab !== 'packs' || !$('packs')) return;
-  document.querySelector('.app')?.classList.add('packsfx');
-  $('packs').innerHTML = PACKS.map((pk, i) => {
-    const hero = i === PACKS.length - 1, size = PACK_LOOK.size[pk.type] || 100;
-    const rec = packMeta.recent[pk.type], odds = Object.entries(pk.odds);
-    return `<div class="pk${hero ? ' hero' : ''}" style="--c1:${pk.c1};--c2:${pk.c2};--cs:${size}px">
-      ${hero ? '<div class="tag">The one at the bottom</div>' : ''}
-      <div class="pg">
-        <div class="stage" data-st="${i}"><div class="pool"></div><div class="floater" style="animation-delay:${-i * 0.7}s">${crate(pk, i)}</div></div>
-        <div style="min-width:0"><h3>${pk.name}</h3><div class="pd">${pk.desc}</div>${bestHTML(packMeta.best[i])}</div>
-      </div>
-      <div class="odds">${odds.map(([r, v]) => `<i style="width:${v}%;background:${RARITY_COLORS[r]}"></i>`).join('')}</div>
-      <div class="oddl">${odds.map(([r, v]) => `<span><i style="background:${RARITY_COLORS[r]}"></i>${r} ${v}%</span>`).join('')}</div>
-      <div class="proof">${rec ? `<b>${esc(rec.username)}</b> pulled <b>${esc(rec.item)}</b> from this ${agoShort(rec.created_at)} ago` : 'Nobody opened one this week. Be the first.'}</div>
-      <div class="pbuy">
-        ${A >= pk.price * 5 ? `<button class="px5" data-pk="${i}" data-n="5">×5 · ${pk.price * 5}</button>` : ''}
-        <button class="popen" data-pk="${i}" data-n="1" ${A >= pk.price ? '' : 'disabled'}>${A >= pk.price ? `Open · <i class="coin">A</i>${pk.price}` : `Need ${fmt(pk.price - A)} more A`}</button>
-      </div>
+  if (tab !== 'lb') return;
+  host.innerHTML = `<div id="lbTop"><div class="throne" id="lbThrone"></div><div class="duo" id="lbDuo"></div></div>
+    <div class="lbwrap">
+      <div class="lbtools"><input class="inp" id="lbq" placeholder="Search a player…" autocomplete="off"><button class="btn sm" id="jump" style="white-space:nowrap">Jump to me</button></div>
+      <div class="lbrows" id="lbrows"></div>
     </div>`;
-  }).join('');
-  $('packs').querySelectorAll('[data-pk]').forEach((b) => b.addEventListener('click', () => openPack(Number(b.dataset.pk), Number(b.dataset.n) || 1)));
-  // touching a crate only teases it (lid cracks, light pours out) — it never opens it
-  $('packs').querySelectorAll('[data-st]').forEach((st) => {
-    const i = Number(st.dataset.st);
-    st.addEventListener('pointerdown', () => { st.classList.add('press'); leakSparks(i, 10); });
-    ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => st.addEventListener(ev, () => st.classList.remove('press')));
-    st.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') leakSparks(i, 6); });
+  if (!$('lbPin')) { const pin = document.createElement('div'); pin.id = 'lbPin'; pin.className = 'lbpin'; document.querySelector('.app').appendChild(pin); }
+  paintLB('');
+  $('lbq').addEventListener('input', (e) => paintLB(e.target.value));
+  $('jump').addEventListener('click', () => {
+    const r = document.querySelector(`#lbrows .lrow[data-u="${CSS.escape(store.user?.username || '')}"]`) || document.querySelector(`#lbTop [data-u="${CSS.escape(store.user?.username || '')}"]`);
+    if (!r) return toast(`You're #${fmt(lb.me?.rank || 0)} — outside the top ${lb.leaderboard.length}`);
+    r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash');
+    r.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
-  PACKS.forEach((_, i) => rattleLoop(i));
-  // the Exotic Crate's light: brighter the closer you scroll to it
-  const heroIdx = PACKS.length - 1;
-  packScene = createAuraScene(document.querySelector('.app'), {
-    anchor: () => $(`crate${heroIdx}`),
-    look: () => ({ rgb: hexRgb(PACKS[heroIdx].c1), power: 1, flicker: true, prism: false }),
-    mood: () => {
-      const r = $(`crate${heroIdx}`)?.getBoundingClientRect();
-      const near = r ? Math.max(0, 1 - Math.abs(r.top + r.height / 2 - innerHeight * 0.5) / (innerHeight * 1.1)) : 0;
-      return { warm: 0.35 + 0.6 * near, lit: 0.12 + 0.9 * near };
-    },
-  });
-}
-function rattleLoop(i) {
-  const [lo, hi] = PACK_LOOK.every[PACKS[i].type] || [4000, 7000];
-  packTimers.push(setTimeout(() => {
-    const c = $(`crate${i}`); if (!c) return;
-    c.classList.remove('rattle'); void c.offsetWidth; c.classList.add('rattle');
-    packTimers.push(setTimeout(() => leakSparks(i, i === PACKS.length - 1 ? 16 : 7), 120));
-    rattleLoop(i);
-  }, lo + Math.random() * (hi - lo)));
-}
-function leakSparks(i, n) {
-  const c = $(`crate${i}`); if (!c || !packScene) return;
-  const r = c.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight) return;
-  packScene.burst(r.left + r.width / 2, r.top + r.height * 0.32, n, hexRgb(PACKS[i].c1), 0.45);
-}
-function stopPacksFx() {
-  packTimers.forEach(clearTimeout); packTimers = [];
-  packScene?.stop(); packScene = null;
-  document.querySelector('.app')?.classList.remove('packsfx');
-}
-let opener = null;
-function openPack(i, count = 1) { if (opener) opener.open(PACKS[i], count); }
 
-// ── convert ─────────────────────────────────────────────────────────────────
-function paintConvert() {
-  const CC = Number(store.ccBalance), v = Math.min(amountOf($('cvIn').value), CC), out = Math.floor(v / 1000), left = v - out * 1000;
-  $('cvOut').textContent = fmt(out);
-  $('cvLeft').innerHTML = left ? `${fmt(left)} CC can't convert<br>and stays as credits` : (out ? 'Exact — nothing left over' : '');
-  $('cvAfter').textContent = `After: ${fmt(CC - out * 1000)} CC · ${fmt(Number(store.aBalance) + out)} A`;
-  $('cvGo').disabled = !out;
-  $('cvGo').querySelector('span').textContent = out ? `Hold to convert ${fmt(out * 1000)} CC` : 'Enter at least 1,000 CC';
+  // the light: #1's aura, or whoever's aura screen is open
+  if (!scene && lb.leaderboard.length) {
+    scene = createAuraScene(document.querySelector('.app'), {
+      anchor: () => (focus ? $('auraFrame') : $('lbThroneFrame')),
+      look: () => lightOf(focus || lb.leaderboard[0]),
+      mood: () => {
+        const p = focus || lb.leaderboard[0], warm = clamp(1.05 - (p.rank || 50) / 40, 0.15, 1);
+        return { warm, lit: Number(p.cc_balance) < 1000 ? 0.05 : clamp(warm * lightOf(p).power, 0.08, 1.15) };
+      },
+    });
+  }
 }
-function wireConvert() {
-  $('cvIn').addEventListener('input', (e) => { const v = amountOf(e.target.value); e.target.value = v ? fmt(v) : ''; paintConvert(); });
-  document.querySelectorAll('[data-p]').forEach((b) => b.addEventListener('click', () => { $('cvIn').value = fmt(Math.floor(Number(store.ccBalance) * Number(b.dataset.p))); paintConvert(); }));
-  holdButton($('cvGo'), 1200, async () => {
-    const out = Math.floor(Math.min(amountOf($('cvIn').value), Number(store.ccBalance)) / 1000);
-    if (!out) return;
+
+function throneHTML(p) {
+  const big = wideLB();
+  return `<div class="crown">♛</div>
+    <div class="tf" id="lbThroneFrame" data-u="${esc(p.username)}">${playerFrame(p.username, p.cosmetics, big ? 170 : 132)}</div>
+    <div class="tn" data-u="${esc(p.username)}">${playerName(p.username, p.cosmetics, big ? 58 : 40)}</div>
+    <div class="tb2">${playerBadge(p.cosmetics)}${p.weekly_badge ? '<span class="weekly">👑 Richest MF This Week</span>' : ''}</div>
+    <div class="trk">Richest on A Lucky Place</div>
+    <div class="tbal">${fmt(p.cc_balance)}<small>CC</small></div>`;
+}
+function runnerHTML(p, label) {
+  if (!p) return '<div></div>';
+  return `<div class="runner" data-u="${esc(p.username)}" style="--glow:${glowOf(p, 0.45)}">
+    ${playerFrame(p.username, p.cosmetics, wideLB() ? 96 : 78)}
+    <div class="rrk">${label}${p.username === store.user?.username ? ' · you' : ''}</div>
+    <div class="rnm">${playerName(p.username, p.cosmetics, wideLB() ? 24 : 19)}</div>
+    <div class="rbal">${fmt(p.cc_balance)}</div></div>`;
+}
+// i = position among the rows below the top 3; the further down, the less light
+function rowHTML(p, me, i = 0) {
+  const light = clamp(1 - i / 26, 0, 1);
+  return `<div class="lrow${me ? ' me' : ''}" data-u="${esc(p.username)}" style="--glow:${glowOf(p, 0.32 * light)};opacity:${(0.5 + 0.5 * light).toFixed(2)}">
+    <div class="rk">${p.rank}</div>${playerFrame(p.username, p.cosmetics, 38)}
+    <div class="ri"><div class="rn">${playerName(p.username, p.cosmetics, 15)}${playerBadge(p.cosmetics)}${p.weekly_badge ? '<span title="Richest MF This Week">👑</span>' : ''}</div></div>
+    <div class="rv${Number(p.cc_balance) ? '' : ' zero'}">${fmt(p.cc_balance)}</div></div>`;
+}
+function paintLB(q) {
+  q = q.trim().toLowerCase();
+  const all = lb.leaderboard, myName = store.user?.username;
+  $('lbTop').style.display = q ? 'none' : '';
+  if (!q && all.length) {
+    $('lbThrone').innerHTML = throneHTML(all[0]);
+    $('lbDuo').innerHTML = runnerHTML(all[1], '2nd') + runnerHTML(all[2], '3rd');
+  }
+  const list = q ? all.filter((p) => p.username.toLowerCase().includes(q)) : all.slice(3);
+  $('lbrows').innerHTML = list.length ? list.map((p, i) => rowHTML(p, p.username === myName, q ? 0 : i)).join('')
+    : `<div class="empty">No one in the top ${all.length} called “${esc(q)}”.</div>`;
+  document.querySelectorAll('#p-lb [data-u]').forEach((r) => r.addEventListener('click', () => openPlayer(r.dataset.u)));
+
+  // your own row, pinned above the dock whenever it's off screen (or outside the top 50)
+  const pin = $('lbPin'); if (!pin) return;
+  pinObs?.disconnect();
+  const meInTop3 = all.slice(0, 3).some((p) => p.username === myName);
+  if (!lb.me || meInTop3 || q) { pin.classList.remove('on'); pin.innerHTML = ''; return; }
+  pin.innerHTML = rowHTML(lb.me, true);
+  pin.querySelector('[data-u]').addEventListener('click', () => openPlayer(lb.me.username));
+  const mine = document.querySelector(`#lbrows .lrow[data-u="${CSS.escape(myName || '')}"]`);
+  if (!mine) { pin.classList.add('on'); return; }
+  pinObs = new IntersectionObserver(([e]) => pin.classList.toggle('on', !e.isIntersecting), { root: $('sscroll'), rootMargin: '0px 0px -90px 0px' });
+  pinObs.observe(mine);
+  onLeave(() => pinObs?.disconnect());
+}
+
+// ── halls ───────────────────────────────────────────────────────────────────
+const TRIGGER = {
+  big_win: ['Biggest single win', (e) => `+${fmt(e.amount)} CC`, '💰'],
+  win_streak: ['Ten in a row', () => '10 wins', '🔥'],
+  balance_milestone: ['Milestone', (e) => `${fmt(e.amount)} CC`, '🏆'],
+  bankruptcy_from_high: ['Bankrupt', (e) => `${fmt(e.amount)} → 0`, '💀'],
+  big_loss: ['Brutal round', (e) => `−${fmt(Math.abs(e.amount))} CC`, '📉'],
+};
+async function renderHall(type) {
+  const host = $(`p-${type}`);
+  let entries = type === 'fame' ? fame : shame;
+  if (!entries) {
+    loading(host);
     try {
-      const r = await api.post('/convert', { amount_cc: out * 1000 });
-      updateBalance({ cc_balance: r.cc_balance, a_balance: r.a_balance }); emitBalance();
-      burnBills(r.converted_cc, r.received_a);   // the money goes up in flames
-      toast(`Converted ${fmt(r.converted_cc)} CC into ${fmt(r.received_a)} A`, 'gold');
-      $('cvIn').value = fmt(Math.min(1000, Number(store.ccBalance))); paintConvert();
-    } catch (err) { toast(err.message || 'Conversion failed', 'red'); }
-  });
+      entries = (await api.get(type === 'fame' ? '/social/hall-of-fame' : '/social/hall-of-shame')).entries;
+      if (type === 'fame') fame = entries; else shame = entries;
+      if (!lb) { lb = await api.get('/social/leaderboard').catch(() => null); lb?.leaderboard.forEach((r) => { cosByName[r.username] = r.cosmetics; }); }
+    } catch (err) { host.innerHTML = `<div class="empty">${esc(err.message)}</div>`; return; }
+  }
+  if (tab !== type) return;
+  const note = type === 'fame'
+    ? '<div class="hallnote">The biggest moments on A Lucky Place. Written the moment they happened.</div>'
+    : '<div class="hallnote red">These are real losses. Opt-out exists. Nobody uses it.</div>';
+  host.innerHTML = note + (entries.length ? `<div class="twocol">${entries.map((e) => storyHTML(e, type)).join('')}</div>`
+    : `<div class="empty">${type === 'fame' ? 'Nobody has done anything legendary yet.' : 'Nobody has embarrassed themselves yet. Give it time.'}</div>`);
+  host.querySelectorAll('[data-u]').forEach((r) => r.addEventListener('click', () => openPlayer(r.dataset.u)));
+}
+function storyHTML(e, type) {
+  const [kind, big, ghost] = TRIGGER[e.trigger] || ['Moment', (x) => (x.amount != null ? `${fmt(x.amount)} CC` : ''), '✦'];
+  const cos = cosByName[e.username] || null;
+  let tale = esc(e.story || '');
+  const nm = esc(e.username);
+  if (tale.startsWith(nm)) tale = playerName(e.username, cos, 13.5) + tale.slice(nm.length);
+  return `<div class="story ${type}"><div class="ghost">${ghost}</div>
+    <div class="st-top" data-u="${nm}">${playerFrame(e.username, cos, 42)}
+      <div class="st-who"><div style="display:flex;align-items:center;gap:6px">${playerName(e.username, cos, 15)}${playerBadge(cos)}</div></div>
+      <div class="st-when">${timeAgo(e.created_at)}</div></div>
+    <div class="big">${big(e)}</div><div class="kind">${kind}</div>
+    <div class="tale">${tale}</div>
+    ${e.game ? `<div class="foot"><span class="gchip">${esc(gameName(e.game))}</span></div>` : ''}</div>`;
 }
 
+// ── guilds ──────────────────────────────────────────────────────────────────
+const LOCK = '<svg class="glock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5"/></svg>';
+const pending = new Set();
+async function renderGuilds() {
+  const host = $('p-guilds');
+  if (!guilds) {
+    loading(host);
+    try {
+      const [g, m] = await Promise.all([api.get('/social/guilds'), api.get('/social/guilds/mine')]);
+      guilds = g.guilds || []; mine = m.guild || null;
+    } catch (err) { host.innerHTML = `<div class="empty">${esc(err.message)}</div>`; return; }
+  }
+  if (tab !== 'guilds') return;
+  const feat = mine ? guilds.find((g) => g.id === mine.id) || mine : guilds[0];
+  host.innerHTML = `<div class="gwrap">
+    ${feat ? `<div class="featured"><div class="fl">${mine ? 'Your guild' : '★ Featured guild'}</div>
+      <div class="ftop">${guildIcon(feat, 58)}
+        <div style="flex:1;min-width:0"><div class="fname">${esc(feat.name)} <span class="gt">${esc(feat.tag)}</span>${feat.is_private ? LOCK : ''}</div>
+        <div class="fsub">${feat.member_count != null ? `${fmt(feat.member_count)} members · ` : ''}${feat.unlocked ? '<span class="unl">Unlocked</span>' : `${fmt(feat.fund_balance)} / 15,000 CC`}</div></div></div>
+      ${feat.description ? `<div class="fdesc">${esc(feat.description)}</div>` : '<div style="height:12px"></div>'}
+      <div class="bar"><i style="width:${Math.min(100, feat.progress_pct || 0)}%"></i></div>
+      <div style="display:flex;justify-content:flex-end;margin-top:12px">${mine ? '<button class="btn em" data-open="mine">Open</button>' : guildBtn(feat)}</div>
+    </div>` : ''}
+    <div class="lbtools"><input class="inp" id="gq" placeholder="Search guilds by name or tag…" autocomplete="off"></div>
+    <div class="glist" id="glist"></div>
+    ${mine ? '' : '<button class="create" id="openCreate"><b>+</b><div><div style="font-weight:700;color:#fff">Start your own guild</div><div style="font-size:11px;margin-top:2px">You\'ll still have to fund it to 15,000 CC.</div></div></button>'}
+  </div>`;
+  paintGuilds('');
+  $('gq').addEventListener('input', (e) => paintGuilds(e.target.value));
+  $('openCreate')?.addEventListener('click', () => openSheet('shCreate'));
+  wireGuildBtns(host);
+}
+function guildBtn(g) {
+  if (mine) return mine.id === g.id ? '<button class="btn sm state em" data-open="mine">Open</button>' : `<button class="btn sm state" data-view="${g.id}">View</button>`;
+  if (pending.has(g.id)) return `<button class="btn sm state amber" disabled>Requested</button>`;
+  return g.is_private ? `<button class="btn sm state amber" data-join="${g.id}">Request</button>` : `<button class="btn sm state em" data-join="${g.id}">Join</button>`;
+}
+function paintGuilds(q) {
+  q = q.trim().toLowerCase();
+  const list = guilds.filter((g) => !q || g.name.toLowerCase().includes(q) || (g.tag || '').toLowerCase().includes(q));
+  $('glist').innerHTML = (q ? '' : '<div class="sec first" style="margin:18px 4px 10px">All guilds</div>') + (list.length ? list.map((g) => {
+    const pct = Math.min(100, g.progress_pct || 0);
+    return `<div class="gr" data-view="${g.id}">${guildIcon(g, 46)}<div class="gi"><div class="gn"><span class="t">${esc(g.name)}</span><span class="gt">${esc(g.tag)}</span>${g.is_private ? LOCK : ''}</div>
+      <div class="gs">${fmt(g.member_count)} members · ${g.unlocked ? '<span class="unl">Unlocked</span>' : `${fmt(g.fund_balance)} / 15,000 CC`}</div>
+      <div class="bar"><i style="width:${pct}%;${g.unlocked ? '' : 'background:rgba(16,185,129,.5)'}"></i></div></div>${guildBtn(g)}</div>`;
+  }).join('') : `<div class="empty">No guild matches “${esc(q)}”.</div>`);
+  wireGuildBtns($('glist'));
+}
+function wireGuildBtns(root) {
+  root.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); window.__navigate('guild'); }));
+  root.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); window.__navigate('guild', { guildId: b.dataset.view }); }));
+  root.querySelectorAll('[data-join]').forEach((b) => b.addEventListener('click', async (e) => {
+    e.stopPropagation(); b.disabled = true;
+    try {
+      const res = await api.post(`/social/guilds/${b.dataset.join}/join`);
+      if (res.status === 'requested') { pending.add(b.dataset.join); toast('Request sent — waiting for approval', 'amber'); paintGuilds($('gq').value); }
+      else { toast('Joined 🎉', 'em'); window.__navigate('guild'); }
+    } catch (err) { toast(err.message || 'Could not join', 'red'); b.disabled = false; }
+  }));
+}
+async function createGuild() {
+  const name = $('cgName').value.trim(), tag = $('cgTag').value.trim(), description = $('cgDesc').value.trim();
+  if (!name || !tag) return toast('Name and tag are required', 'red');
+  $('cgGo').disabled = true;
+  try {
+    await api.post('/social/guilds', { name, tag, description, is_private: $('cgSw').classList.contains('on') });
+    closeSheets(); toast('Guild created 🏰', 'em'); window.__navigate('guild');
+  } catch (err) { toast(err.message || 'Could not create guild', 'red'); $('cgGo').disabled = false; }
+}
+
+// ── player: their aura screen on the leaderboard, the old sheet elsewhere ───
+function openPlayer(username) {
+  const row = lb?.leaderboard.find((r) => r.username === username) || (lb?.me?.username === username ? lb.me : null);
+  if (tab === 'lb' && scene && row) return openAura(row);
+  const cos = row ? row.cosmetics : cosByName[username] || null;
+  const isMe = username === store.user?.username;
+  $('psBody').innerHTML = `<div class="ps-top">${playerFrame(username, cos, 100)}<div style="display:flex;align-items:center;gap:7px;margin-top:8px">${playerName(username, cos, 24)}${playerBadge(cos)}</div></div>
+    ${row ? `<div class="ps-stats"><div><div class="ps-v" style="color:var(--em)">${fmt(row.cc_balance)}</div><div class="ps-l">Credits</div></div><div><div class="ps-v">#${fmt(row.rank)}</div><div class="ps-l">Rank</div></div></div>` : ''}`;
+  $('psFoot').innerHTML = `<button class="btn em" id="psGo">${isMe ? 'View your profile' : 'View profile'}</button>`;
+  openSheet('shPlayer');
+  $('psGo').addEventListener('click', () => window.__navigate('profile', { username }));
+}
+function openAura(p) {
+  focus = p;
+  const big = wideLB(), isMe = p.username === store.user?.username;
+  $('auraBody').innerHTML = `<div class="af" id="auraFrame">${playerFrame(p.username, p.cosmetics, big ? 176 : 132)}</div>
+    <div class="an">${playerName(p.username, p.cosmetics, big ? 62 : 44)}</div>
+    <div class="ab">${playerBadge(p.cosmetics)}</div>
+    <div class="ark">${p.rank === 1 ? '♛ Richest on A Lucky Place' : `${fmt(p.rank)}<sup>${ordinal(p.rank)}</sup> richest`}</div>
+    <div class="abal">${fmt(p.cc_balance)}<small>CC</small></div>
+    <div class="aflex" id="auraFlex">&nbsp;</div>
+    <button class="btn" id="auraGo">${isMe ? 'View your profile' : 'View profile'}</button>`;
+  $('auraGo').addEventListener('click', () => window.__navigate('profile', { username: p.username }));
+  document.querySelector('.app').classList.add('aura-open');
+  api.get(`/profile/${encodeURIComponent(p.username)}`).then((pr) => {
+    const b = Number(pr?.stats?.biggest_win) || 0;
+    if (focus === p && $('auraFlex')) $('auraFlex').textContent = b ? `Biggest win: +${fmt(b)} CC` : `${fmt(pr?.stats?.total_games || 0)} games played`;
+  }).catch(() => {});
+}
+function closeAura() { focus = null; document.querySelector('.app')?.classList.remove('aura-open'); }
