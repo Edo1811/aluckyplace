@@ -7,7 +7,7 @@
 //
 // Duplicate protection: 80% of base rarity value refunded as A
 
-const { getClient } = require('../db');
+const { getClient, query } = require('../db');
 
 const PACK_ODDS = {
   starter:      { Common: 0.72, Rare: 0.28 },
@@ -93,6 +93,12 @@ async function openPack(userId, packType) {
       outcome = { duplicate: false, item };
     }
 
+    // remembered for the "X pulled Y from this" line on the packs page
+    await client.query(
+      `INSERT INTO pack_pulls (user_id, pack_type, cosmetic_id, rarity) VALUES ($1, $2, $3, $4)`,
+      [userId, packType, item.id, rarity]
+    );
+
     await client.query('COMMIT');
     return { pack_type: packType, rarity, ...outcome, a_balance };
 
@@ -104,4 +110,21 @@ async function openPack(userId, packType) {
   }
 }
 
-module.exports = { openPack, PACK_ODDS, PACK_PRICES, DUPE_REFUNDS };
+// The best recent pull per pack (last 7 days): rarest first, then newest.
+async function recentPulls() {
+  const r = await query(
+    `SELECT DISTINCT ON (p.pack_type) p.pack_type, p.rarity, p.created_at, u.username, c.name AS item
+     FROM pack_pulls p
+     JOIN users u ON u.id = p.user_id
+     JOIN cosmetics_catalog c ON c.id = p.cosmetic_id
+     WHERE p.created_at > NOW() - INTERVAL '7 days'
+     ORDER BY p.pack_type,
+       CASE p.rarity WHEN 'Exotic' THEN 5 WHEN 'Legendary' THEN 4 WHEN 'Epic' THEN 3 WHEN 'Rare' THEN 2 ELSE 1 END DESC,
+       p.created_at DESC`
+  );
+  const out = {};
+  for (const row of r.rows) out[row.pack_type] = { username: row.username, item: row.item, rarity: row.rarity, created_at: row.created_at };
+  return out;
+}
+
+module.exports = { openPack, recentPulls, PACK_ODDS, PACK_PRICES, DUPE_REFUNDS };
