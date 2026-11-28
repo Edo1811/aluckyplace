@@ -16,6 +16,7 @@
 const { query } = require('../db');
 const { redis } = require('../redis');
 const { v4: uuidv4 } = require('uuid');
+const { allow } = require('../util/throttle');
 
 const CHAT_TTL = 60 * 60 * 24; // 24h, per architecture.md
 const CHAT_MAX = 50;
@@ -62,6 +63,8 @@ function registerGuildHandlers(io, socket) {
   socket.on('guild:chat:send', async ({ text } = {}) => {
     try {
       if (!text || !String(text).trim()) return;
+      if (!allow(socket, 'guildChat', { gapMs: 500, max: 8, windowMs: 10000 }))
+        return socket.emit('guild:chat:error', { message: 'Slow down a little' });
       const info = await membershipInfo(userId);
       if (!info || !info.unlocked) return; // chat gated on the 15k unlock
       const msg = {
