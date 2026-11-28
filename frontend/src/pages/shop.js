@@ -3,6 +3,8 @@ import { store, updateBalance } from '../store.js';
 import { renderAvatarFrame, renderCosmeticPreview, CATEGORY_LABELS } from '../cosmeticPreview.js';
 import { fxPreviewHTML, backdropPreviewHTML, backdropFillHTML, BIG_WIN_MULTIPLIER, BIG_WIN_AMOUNT } from '../cosmeticFx.js';
 import { createPackOpener } from '../packOpening.js';
+import { createAuraScene } from '../ui/auraScene.js';
+import { burnBills } from '../ui/burn.js';
 import {
   $, fmt, esc, hexA, toast, dockHTML, bindNav, balanceHTML, bindBalance, emitBalance, amountOf,
   playerFrame, playerName, playerBadge, RARITY_COLORS, sheetHTML, openSheet, closeSheets, holdButton, onLeave,
@@ -56,23 +58,57 @@ const STYLE = `
 .receipt div.tot{color:#fff;font-weight:700;border-top:1px solid var(--line);margin-top:6px;padding-top:9px}
 .packnote{margin:10px 16px 4px;font-size:12px;font-style:italic;color:rgba(255,255,255,.36);line-height:1.5}
 .pgrid{display:grid;grid-template-columns:1fr;gap:12px;padding:10px 12px 0}
-.pk{border-radius:20px;border:1px solid var(--pkg);background:radial-gradient(100% 70% at 85% 0%,var(--pkg),transparent 60%),#080808;padding:18px;display:grid;grid-template-columns:96px 1fr;gap:16px;align-items:center;overflow:hidden}
-.crate{width:96px;height:96px;position:relative;filter:drop-shadow(0 12px 18px rgba(0,0,0,.6)) drop-shadow(0 0 16px var(--pkg))}
-.crate .bx{position:absolute;inset:18px 6px 0;border-radius:12px;background:linear-gradient(160deg,var(--c1),var(--c2));box-shadow:inset 0 0 0 1px rgba(255,255,255,.2),inset 0 -14px 20px rgba(0,0,0,.35)}
-.crate .lid{position:absolute;left:0;right:0;top:8px;height:24px;border-radius:9px;background:linear-gradient(180deg,var(--c1),var(--c2));box-shadow:inset 0 0 0 1px rgba(255,255,255,.25),0 4px 8px rgba(0,0,0,.4)}
-.crate .band{position:absolute;left:50%;top:8px;bottom:0;width:14px;transform:translateX(-50%);background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,.18));border-radius:3px}
-.crate .emb{position:absolute;left:50%;top:56%;transform:translate(-50%,-50%);width:32px;height:32px;border-radius:50%;background:#0b0b0b;display:flex;align-items:center;justify-content:center;font-size:15px;box-shadow:0 0 0 2px rgba(255,255,255,.4)}
-.pk:hover .crate{animation:crateWiggle .5s ease-in-out}
-@keyframes crateWiggle{25%{transform:rotate(-5deg)}75%{transform:rotate(5deg)}}
-.pk h3{font-size:18px}
-.pk .pd{font-size:11.5px;font-style:italic;color:rgba(255,255,255,.4);margin:3px 0 10px}
+.pk{position:relative;margin:16px 12px 0;border-radius:24px;padding:20px 18px 18px;overflow:hidden;border:1px solid color-mix(in srgb,var(--c1) 35%,transparent);background:radial-gradient(90% 70% at 20% 30%,color-mix(in srgb,var(--c1) 18%,transparent),transparent 70%),rgba(8,8,8,.92)}
+.pk .pg{display:grid;grid-template-columns:var(--cs) 1fr;gap:18px;align-items:center}
+.pk h3{font-size:21px}
+.pk .pd{font-size:11.5px;font-style:italic;color:rgba(255,255,255,.42);margin-top:3px;line-height:1.4}
+.stage{position:relative;width:var(--cs);height:calc(var(--cs) * 1.15);display:grid;place-items:center;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+.pool{position:absolute;left:50%;bottom:2%;width:130%;height:34%;transform:translateX(-50%);border-radius:50%;background:radial-gradient(closest-side,color-mix(in srgb,var(--c1) 70%,transparent),transparent);opacity:.55;animation:pool 3.2s ease-in-out infinite}
+@keyframes pool{50%{opacity:.85;transform:translateX(-50%) scale(1.08)}}
+.floater{animation:pkFloat 3.2s ease-in-out infinite}
+@keyframes pkFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+.crate{--s:var(--cs);width:var(--s);height:var(--s);position:relative;transform-origin:50% 90%}
+.crate .bx{position:absolute;inset:18% 6% 0;border-radius:12%;background:linear-gradient(160deg,var(--c1),var(--c2));box-shadow:inset 0 0 0 1px rgba(255,255,255,.22),inset 0 -14px 22px rgba(0,0,0,.38),0 14px 24px rgba(0,0,0,.55)}
+.crate .lid{position:absolute;left:0;right:0;top:8%;height:25%;border-radius:10%/35%;background:linear-gradient(180deg,var(--c1),var(--c2));box-shadow:inset 0 0 0 1px rgba(255,255,255,.28),0 4px 8px rgba(0,0,0,.45);transform-origin:12% 100%;transition:transform .25s cubic-bezier(.3,1.6,.5,1)}
+.crate .leak{position:absolute;left:8%;right:8%;top:31%;height:3%;border-radius:4px;background:linear-gradient(90deg,transparent,#fff8e0,transparent);box-shadow:0 0 calc(var(--s) * .12) calc(var(--s) * .04) var(--c1),0 -6px calc(var(--s) * .2) var(--c1);opacity:.15;transition:opacity .25s}
+.crate .band{position:absolute;left:50%;top:8%;bottom:0;width:14%;transform:translateX(-50%);background:linear-gradient(180deg,rgba(255,255,255,.6),rgba(255,255,255,.18));border-radius:3px}
+.crate .emb{position:absolute;left:50%;top:58%;transform:translate(-50%,-50%);width:34%;height:34%;border-radius:50%;background:#0b0b0b;display:grid;place-items:center;font-size:calc(var(--s) * .16);box-shadow:0 0 0 2px rgba(255,255,255,.4),0 0 calc(var(--s) * .12) var(--c1)}
+.crate.rattle{animation:rattle .55s cubic-bezier(.36,.07,.19,.97)}
+.crate.rattle .lid{transform:translateY(-6%) rotate(-5deg)}
+.crate.rattle .leak{opacity:1}
+@keyframes rattle{10%,90%{transform:rotate(-1.5deg)}20%,80%{transform:rotate(3deg)}30%,50%,70%{transform:rotate(-5deg) translateY(-2px)}40%,60%{transform:rotate(5deg)}}
+.stage:hover .crate .lid,.stage.press .crate .lid{transform:translateY(-14%) rotate(-11deg)}
+.stage:hover .crate .leak,.stage.press .crate .leak{opacity:1;height:7%}
+.stage:hover .crate,.stage.press .crate{animation:tease .35s ease-in-out infinite}
+@keyframes tease{25%{transform:rotate(-2deg)}75%{transform:rotate(2deg)}}
+.best{margin-top:12px;padding:10px 12px;border-radius:14px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);min-width:0}
+.best .bl{font-size:9px;letter-spacing:.2em;text-transform:uppercase;color:rgba(255,255,255,.32)}
+.best .bn{margin-top:5px;display:flex;align-items:center;gap:8px;min-height:30px;overflow:hidden}
+.best .bi{margin-top:5px;display:flex;align-items:center;gap:7px;font-size:11.5px;color:rgba(255,255,255,.5);flex-wrap:wrap}
+.pk .odds{margin-top:12px}
+.proof{margin-top:12px;font-size:11.5px;color:rgba(255,255,255,.4)}
+.proof b{color:rgba(255,255,255,.78);font-weight:700}
+.pbuy{display:flex;gap:8px;margin-top:14px}
+.popen{flex:1;padding:14px;border-radius:14px;border:none;font-family:inherit;font-size:15px;font-weight:700;color:#120900;cursor:pointer;background:linear-gradient(180deg,color-mix(in srgb,var(--c1) 80%,#fff),var(--c1));box-shadow:0 0 22px color-mix(in srgb,var(--c1) 55%,transparent),inset 0 1px 0 rgba(255,255,255,.5);display:flex;align-items:center;justify-content:center;gap:7px;animation:openPulse 2.4s ease-in-out infinite;transition:transform .12s}
+.popen:active{transform:scale(.97)}
+@keyframes openPulse{50%{box-shadow:0 0 36px color-mix(in srgb,var(--c1) 80%,transparent),inset 0 1px 0 rgba(255,255,255,.5)}}
+.px5{padding:14px 16px;border-radius:14px;font-family:inherit;font-size:13.5px;font-weight:700;cursor:pointer;background:rgba(255,255,255,.05);border:1px solid color-mix(in srgb,var(--c1) 45%,transparent);color:color-mix(in srgb,var(--c1) 70%,#fff)}
+.popen:disabled{background:rgba(255,255,255,.05);color:rgba(255,255,255,.4);box-shadow:none;animation:none;border:1px solid rgba(255,255,255,.08);cursor:default}
+.pk.hero{margin-top:30px;padding:34px 18px 22px;text-align:center;background:radial-gradient(80% 50% at 50% 30%,color-mix(in srgb,var(--c1) 14%,transparent),transparent 70%),rgba(8,6,4,.32);border-color:color-mix(in srgb,var(--c1) 55%,transparent);box-shadow:0 0 60px color-mix(in srgb,var(--c1) 25%,transparent)}
+.pk.hero .pg{display:block}
+.pk.hero .stage{margin:0 auto}
+.pk.hero h3{margin-top:10px;font-size:32px;font-family:'Cinzel',serif;font-weight:800;letter-spacing:.04em;color:#ffd2a8;text-shadow:0 0 18px rgba(249,115,22,.6)}
+.pk.hero .pd{font-size:13px}
+.pk.hero .best{text-align:left;background:rgba(8,6,4,.6)}
+.pk.hero .crate .leak{opacity:.7}
+.pk.hero .tag{display:inline-block;margin-bottom:6px;font-size:9.5px;letter-spacing:.3em;text-transform:uppercase;color:#ffb37a}
+.app.packsfx .pgrid{display:block;padding:0}
+@media (min-width:760px){.pk.hero{--cs:210px!important}.app.packsfx .pgrid{max-width:600px;margin:0 auto}}
 .odds{display:flex;height:8px;border-radius:4px;overflow:hidden;gap:2px}
 .odds i{display:block;height:100%}
 .oddl{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:7px;font-size:10.5px;color:rgba(255,255,255,.45)}
 .oddl span{display:flex;align-items:center;gap:4px}
 .oddl span i{width:6px;height:6px;border-radius:50%}
-.pk .buy{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding-top:4px}
-.pk .buy .price{margin:0}
 .cv{margin:14px 12px 0;padding:20px 16px;border-radius:20px;border:1px solid var(--line);background:var(--card)}
 .cv-row{display:flex;align-items:center;gap:10px}
 .cv-in{flex:1;min-width:0}
@@ -105,16 +141,16 @@ const STYLE = `
 }
 `;
 
-let tab = 'market', cat = '', rar = '', mineOnly = false, listings = [], owned = null, pickO = 0, meCos = null;
+let tab = 'packs', cat = '', rar = '', mineOnly = false, listings = [], owned = null, pickO = 0, meCos = null;
 
 export async function renderShop(app, opts = {}) {
-  mineOnly = !!opts.filterMine; tab = opts.tab || 'market'; owned = null;
+  mineOnly = !!opts.filterMine; tab = opts.tab || (opts.filterMine ? 'market' : 'packs'); owned = null; packScene = null; packTimers = []; packMeta = null;
   app.innerHTML = `<style>${STYLE}</style>
   <div class="scroll" id="shscroll"><div class="wrap">
     <div class="top2"><h1>Shop</h1>${balanceHTML()}</div>
     <div class="tabs" id="shtabs">
-      <button class="tb" data-t="market">Market</button>
       <button class="tb gold" data-t="packs">Packs</button>
+      <button class="tb" data-t="market">Market</button>
       <button class="tb" data-t="convert">Convert CC → A</button>
     </div>
     <section class="pane" id="p-market">
@@ -155,10 +191,10 @@ export async function renderShop(app, opts = {}) {
     api, preview,
     getA: () => Number(store.aBalance),
     setA: (a) => { updateBalance({ a_balance: a }); emitBalance(); owned = null; },
-    onClose: () => { if (tab === 'packs') paintPacks(); },
+    onClose: () => { if (tab === 'packs') { packMeta = packMeta && { ...packMeta, recent: packMeta.recent }; api.get('/shop/packs/recent').then((r) => { if (packMeta) packMeta.recent = r.pulls; if (tab === 'packs') paintPacks(); }).catch(() => paintPacks()); } },
     toast,
   });
-  onLeave(() => { opener?.destroy(); opener = null; });
+  onLeave(() => { opener?.destroy(); opener = null; stopPacksFx(); });
   document.querySelectorAll('#shtabs [data-t]').forEach((b) => b.addEventListener('click', () => go(b.dataset.t)));
   document.querySelectorAll('.seg [data-v]').forEach((b) => b.addEventListener('click', () => { mineOnly = b.dataset.v === 'mine'; paintSeg(); paintGrid(); }));
   $('sellBtn').addEventListener('click', openSell);
@@ -173,6 +209,7 @@ function go(t) {
   document.querySelectorAll('#shtabs [data-t]').forEach((x) => x.classList.toggle('on', x.dataset.t === t));
   document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.id === `p-${t}`));
   if ($('shscroll')) $('shscroll').scrollTop = 0;
+  if (t !== 'packs') stopPacksFx();
   if (t === 'market') { paintFilters(); paintSeg(); loadListings(); }
   if (t === 'packs') paintPacks();
   if (t === 'convert') paintConvert();
@@ -295,18 +332,103 @@ async function submitSell() {
   $('sellGo').disabled = false;
 }
 
-// ── packs ───────────────────────────────────────────────────────────────────
-const crate = (pk) => `<div class="crate" style="--c1:${pk.c1};--c2:${pk.c2};--pkg:${pk.glow}"><div class="bx"></div><div class="lid"></div><div class="band"></div><div class="emb">${pk.em}</div></div>`;
-function paintPacks() {
+// ── packs (the AURA update) ─────────────────────────────────────────────────
+// Cheapest first; the Exotic Crate waits at the bottom and its light grows as
+// you scroll toward it. Every crate floats, rattles every few seconds and
+// cracks its lid when touched — but only the buttons open a pack.
+const PACK_LOOK = { size: { starter: 92, high_roller: 104, epic_cache: 116, exotic_crate: 170 },
+  every: { starter: [5200, 8000], high_roller: [4200, 6500], epic_cache: [3500, 5500], exotic_crate: [2200, 3600] } };
+const RARITY_ORDER = ['Common', 'Rare', 'Epic', 'Legendary', 'Exotic'];
+let packScene = null, packTimers = [], packMeta = null;
+const hexRgb = (h) => { const n = parseInt(String(h).slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+const agoShort = (iso) => { const m = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
+const crate = (pk, i) => `<div class="crate" id="crate${i}"><div class="bx"></div><div class="lid"></div><div class="leak"></div><div class="band"></div><div class="emb">${pk.em}</div></div>`;
+
+// the best thing each pack can drop, rendered on your own name when it's a name cosmetic
+function bestDrop(pk, catalog) {
+  const top = RARITY_ORDER.filter((r) => pk.odds[r]).pop();
+  const pool = (catalog || []).filter((c) => c.rarity === top);
+  const pick = (cat) => { const l = pool.filter((c) => c.category === cat); return l.length ? l[Math.floor(Math.random() * l.length)] : null; };
+  const item = pick('name_aura') || pick('name_color') || pick('name_font') || pick('avatar_frame') || pool[0] || null;
+  return { top, pct: pk.odds[top], item };
+}
+function bestHTML(b) {
+  const me = store.user?.username || 'You', rc = RARITY_COLORS[b.top] || '#9ca3af';
+  let sample = `<span style="font-size:15px;color:${rc}">${esc(b.item?.name || b.top)}</span>`;
+  if (b.item && ['name_aura', 'name_color', 'name_font'].includes(b.item.category)) sample = playerName(me, { [b.item.category]: b.item }, 22);
+  else if (b.item && b.item.category === 'avatar_frame') sample = `${playerFrame(me, { avatar_frame: b.item }, 30)}<span style="font-size:14px">${esc(b.item.name)}</span>`;
+  return `<div class="best"><div class="bl">Best drop</div><div class="bn">${sample}</div>
+    <div class="bi">${b.item ? esc(b.item.name) : ''}<span class="rar" style="color:${rc};background:${rc}1f;border:1px solid ${rc}55">${b.top}</span>${b.pct}% chance</div></div>`;
+}
+
+async function paintPacks() {
+  if (!$('packs')) return;            // page already left
+  stopPacksFx();
   const A = Number(store.aBalance);
-  $('packs').innerHTML = PACKS.map((pk, i) => `<div class="pk" style="--pkg:${pk.glow}">${crate(pk)}
-    <div><h3>${pk.name}</h3><div class="pd">${pk.desc}</div>
-      <div class="odds">${Object.entries(pk.odds).map(([r, v]) => `<i style="width:${v}%;background:${RARITY_COLORS[r]}"></i>`).join('')}</div>
-      <div class="oddl">${Object.entries(pk.odds).map(([r, v]) => `<span><i style="background:${RARITY_COLORS[r]}"></i>${r} ${v}%</span>`).join('')}</div></div>
-    <div class="buy"><span class="price"><i class="coin">A</i>${pk.price}</span>
-      <div style="display:flex;gap:8px">${A >= pk.price * 5 ? `<button class="btn" data-pk="${i}" data-n="5">×5 · ${pk.price * 5} A</button>` : ''}
-      <button class="btn ${A >= pk.price ? 'gold' : ''}" data-pk="${i}" data-n="1" ${A >= pk.price ? '' : 'disabled'}>${A >= pk.price ? 'Open' : `Need ${fmt(pk.price - A)} more A`}</button></div></div></div>`).join('');
+  if (!packMeta) {
+    const [cat, rec] = await Promise.allSettled([api.get('/shop/catalog'), api.get('/shop/packs/recent')]);
+    packMeta = { catalog: cat.status === 'fulfilled' ? cat.value.items : [], recent: rec.status === 'fulfilled' ? rec.value.pulls : {} };
+    packMeta.best = PACKS.map((pk) => bestDrop(pk, packMeta.catalog));
+  }
+  if (tab !== 'packs' || !$('packs')) return;
+  document.querySelector('.app')?.classList.add('packsfx');
+  $('packs').innerHTML = PACKS.map((pk, i) => {
+    const hero = i === PACKS.length - 1, size = PACK_LOOK.size[pk.type] || 100;
+    const rec = packMeta.recent[pk.type], odds = Object.entries(pk.odds);
+    return `<div class="pk${hero ? ' hero' : ''}" style="--c1:${pk.c1};--c2:${pk.c2};--cs:${size}px">
+      ${hero ? '<div class="tag">The one at the bottom</div>' : ''}
+      <div class="pg">
+        <div class="stage" data-st="${i}"><div class="pool"></div><div class="floater" style="animation-delay:${-i * 0.7}s">${crate(pk, i)}</div></div>
+        <div style="min-width:0"><h3>${pk.name}</h3><div class="pd">${pk.desc}</div>${bestHTML(packMeta.best[i])}</div>
+      </div>
+      <div class="odds">${odds.map(([r, v]) => `<i style="width:${v}%;background:${RARITY_COLORS[r]}"></i>`).join('')}</div>
+      <div class="oddl">${odds.map(([r, v]) => `<span><i style="background:${RARITY_COLORS[r]}"></i>${r} ${v}%</span>`).join('')}</div>
+      <div class="proof">${rec ? `<b>${esc(rec.username)}</b> pulled <b>${esc(rec.item)}</b> from this ${agoShort(rec.created_at)} ago` : 'Nobody opened one this week. Be the first.'}</div>
+      <div class="pbuy">
+        ${A >= pk.price * 5 ? `<button class="px5" data-pk="${i}" data-n="5">×5 · ${pk.price * 5}</button>` : ''}
+        <button class="popen" data-pk="${i}" data-n="1" ${A >= pk.price ? '' : 'disabled'}>${A >= pk.price ? `Open · <i class="coin">A</i>${pk.price}` : `Need ${fmt(pk.price - A)} more A`}</button>
+      </div>
+    </div>`;
+  }).join('');
   $('packs').querySelectorAll('[data-pk]').forEach((b) => b.addEventListener('click', () => openPack(Number(b.dataset.pk), Number(b.dataset.n) || 1)));
+  // touching a crate only teases it (lid cracks, light pours out) — it never opens it
+  $('packs').querySelectorAll('[data-st]').forEach((st) => {
+    const i = Number(st.dataset.st);
+    st.addEventListener('pointerdown', () => { st.classList.add('press'); leakSparks(i, 10); });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => st.addEventListener(ev, () => st.classList.remove('press')));
+    st.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') leakSparks(i, 6); });
+  });
+  PACKS.forEach((_, i) => rattleLoop(i));
+  // the Exotic Crate's light: brighter the closer you scroll to it
+  const heroIdx = PACKS.length - 1;
+  packScene = createAuraScene(document.querySelector('.app'), {
+    anchor: () => $(`crate${heroIdx}`),
+    look: () => ({ rgb: hexRgb(PACKS[heroIdx].c1), power: 1, flicker: true, prism: false }),
+    mood: () => {
+      const r = $(`crate${heroIdx}`)?.getBoundingClientRect();
+      const near = r ? Math.max(0, 1 - Math.abs(r.top + r.height / 2 - innerHeight * 0.5) / (innerHeight * 1.1)) : 0;
+      return { warm: 0.35 + 0.6 * near, lit: 0.12 + 0.9 * near };
+    },
+  });
+}
+function rattleLoop(i) {
+  const [lo, hi] = PACK_LOOK.every[PACKS[i].type] || [4000, 7000];
+  packTimers.push(setTimeout(() => {
+    const c = $(`crate${i}`); if (!c) return;
+    c.classList.remove('rattle'); void c.offsetWidth; c.classList.add('rattle');
+    packTimers.push(setTimeout(() => leakSparks(i, i === PACKS.length - 1 ? 16 : 7), 120));
+    rattleLoop(i);
+  }, lo + Math.random() * (hi - lo)));
+}
+function leakSparks(i, n) {
+  const c = $(`crate${i}`); if (!c || !packScene) return;
+  const r = c.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight) return;
+  packScene.burst(r.left + r.width / 2, r.top + r.height * 0.32, n, hexRgb(PACKS[i].c1), 0.45);
+}
+function stopPacksFx() {
+  packTimers.forEach(clearTimeout); packTimers = [];
+  packScene?.stop(); packScene = null;
+  document.querySelector('.app')?.classList.remove('packsfx');
 }
 let opener = null;
 function openPack(i, count = 1) { if (opener) opener.open(PACKS[i], count); }
@@ -329,6 +451,7 @@ function wireConvert() {
     try {
       const r = await api.post('/convert', { amount_cc: out * 1000 });
       updateBalance({ cc_balance: r.cc_balance, a_balance: r.a_balance }); emitBalance();
+      burnBills(r.converted_cc, r.received_a);   // the money goes up in flames
       toast(`Converted ${fmt(r.converted_cc)} CC into ${fmt(r.received_a)} A`, 'gold');
       $('cvIn').value = fmt(Math.min(1000, Number(store.ccBalance))); paintConvert();
     } catch (err) { toast(err.message || 'Conversion failed', 'red'); }
