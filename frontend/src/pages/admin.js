@@ -44,6 +44,15 @@ textarea.inp{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:1
 .uhead{display:flex;gap:12px;align-items:center;margin-bottom:12px}
 .uhead h3{font-size:20px}
 .cosgrid{display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto}
+.svcard{padding:14px;margin-bottom:10px}
+.svcard h4{font-size:15px}
+.svcard .q{font-size:12.5px;color:rgba(255,255,255,.55);margin-top:3px;line-height:1.45}
+.svopt{margin-top:10px}
+.svopt .l{display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:5px}
+.svopt .b{height:7px;border-radius:4px;background:rgba(255,255,255,.06);overflow:hidden}
+.svopt .b i{display:block;height:100%;background:#f472b6;border-radius:4px}
+.voters{margin-top:10px;max-height:180px;overflow:auto;border-top:1px solid var(--line)}
+.voters .row{padding:7px 2px;font-size:12px}
 @media(min-width:900px){.adm{padding:0 20px 30px}.kpis{grid-template-columns:repeat(4,1fr)}}
 `;
 
@@ -75,7 +84,7 @@ export function renderAdmin(app) {
   app.innerHTML = `<style>${STYLE}</style>
   <div class="topbar"><h1>Admin</h1><span class="chip2 gold">${esc(store.user.username)}</span></div>
   <div class="tabs" id="adTabs">
-    ${[['overview', 'Overview'], ['players', 'Players'], ['guilds', 'Guilds'], ['shop', 'Shop'], ['halls', 'Halls'], ['db', 'Database'], ['log', 'Log']]
+    ${[['overview', 'Overview'], ['players', 'Players'], ['inbox', 'Updates & Surveys'], ['guilds', 'Guilds'], ['shop', 'Shop'], ['halls', 'Halls'], ['db', 'Database'], ['log', 'Log']]
       .map(([k, l]) => `<button class="tb${k === tab ? ' on' : ''}" data-t="${k}">${l}</button>`).join('')}
   </div>
   <div class="scroll"><div class="wrap adm" id="adBody"></div></div>
@@ -93,7 +102,69 @@ export function renderAdmin(app) {
 }
 
 function show() {
-  ({ overview, players, guilds, shop, halls, db, log })[tab]();
+  ({ overview, players, inbox, guilds, shop, halls, db, log })[tab]();
+}
+
+// ── updates & surveys (land in every player's inbox, bell on the home page) ──
+async function inbox() {
+  loading();
+  try {
+    const { surveys } = await api.get('/admin/surveys');
+    $('adBody').innerHTML = `
+      <div class="sec first">Post a game update</div>
+      <div class="card" style="padding:14px"><div class="f">
+        <input class="inp" id="upTitle" maxlength="120" placeholder="Title — e.g. The AURA update is live">
+        <textarea class="inp" id="upText" maxlength="300" placeholder="A line or two about what changed" style="font-family:inherit;min-height:70px"></textarea>
+        <button class="btn em" id="upSend">Send to everyone</button>
+      </div></div>
+      <div class="sec">New survey</div>
+      <div class="card" style="padding:14px"><div class="f">
+        <input class="inp" id="svTitle" maxlength="120" placeholder="Title — e.g. Quick question">
+        <textarea class="inp" id="svBody" maxlength="300" placeholder="The question" style="font-family:inherit;min-height:60px"></textarea>
+        <div class="grid2"><input class="inp" id="svA" maxlength="60" placeholder="Option 1"><input class="inp" id="svB" maxlength="60" placeholder="Option 2 (optional)"></div>
+        <button class="btn gold" id="svSend">Send survey to everyone</button>
+      </div></div>
+      <div class="sec">Surveys <span>${surveys.length}</span></div>
+      ${surveys.length ? surveys.map(surveyCard).join('') : '<div class="empty">No surveys yet</div>'}`;
+    confirmTap($('upSend'), async () => {
+      const title = $('upTitle').value.trim(), text = $('upText').value.trim();
+      if (!title) return toast('Give the update a title', 'red');
+      const r = await run(() => api.post('/admin/announce', { title, text }));
+      if (r) { toast(`Sent to ${fmt(r.sent)} players`, 'em'); inbox(); }
+    });
+    confirmTap($('svSend'), async () => {
+      const title = $('svTitle').value.trim(), body = $('svBody').value.trim();
+      const options = [$('svA').value.trim(), $('svB').value.trim()].filter(Boolean);
+      if (!title || !body || !options.length) return toast('Title, question and at least one option', 'red');
+      const r = await run(() => api.post('/admin/surveys', { title, body, options }));
+      if (r) { toast(`Survey sent to ${fmt(r.sent)} players`, 'em'); inbox(); }
+    });
+    $('adBody').querySelectorAll('[data-close-sv]').forEach((b) => confirmTap(b, async () => {
+      if (await run(() => api.post(`/admin/surveys/${b.dataset.closeSv}/close`), 'Survey closed')) inbox();
+    }));
+    $('adBody').querySelectorAll('[data-voters]').forEach((b) => b.addEventListener('click', () => {
+      const box = $(`voters${b.dataset.voters}`); box.hidden = !box.hidden; b.textContent = box.hidden ? 'Who voted' : 'Hide voters';
+    }));
+  } catch (e) { err(e); }
+}
+function surveyCard(s) {
+  const opts = s.options || [];
+  return `<div class="card svcard">
+    <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+      <div><h4>${esc(s.title)}</h4><div class="q">${esc(s.body)}</div></div>
+      <span class="chip2 ${s.closed_at ? '' : 'em'}">${s.closed_at ? 'closed' : 'open'}</span>
+    </div>
+    ${opts.map((o, i) => { const c = s.counts[i] || 0, pct = s.total ? Math.round(c / s.total * 100) : 0;
+      return `<div class="svopt"><div class="l"><span>${esc(o)}</span><span class="num">${fmt(c)} · ${pct}%</span></div><div class="b"><i style="width:${pct}%"></i></div></div>`; }).join('')}
+    <div class="row" style="padding:10px 0 0;border:none"><small class="grow">${fmt(s.total)} vote${s.total === 1 ? '' : 's'} · sent ${when(s.created_at)}</small></div>
+    <div class="btnrow" style="margin-top:8px">
+      ${s.total ? `<button class="btn sm" data-voters="${s.id}">Who voted</button>` : ''}
+      ${s.closed_at ? '' : `<button class="btn sm red" data-close-sv="${s.id}">Close survey</button>`}
+    </div>
+    <div class="voters" id="voters${s.id}" hidden>
+      ${s.votes.map((v) => `<div class="row"><span class="grow">${esc(v.username)}</span><small>${esc(opts[v.choice] ?? '?')} · ${when(v.voted_at)}</small></div>`).join('')}
+    </div>
+  </div>`;
 }
 
 // ── overview ─────────────────────────────────────────────────────────────────
