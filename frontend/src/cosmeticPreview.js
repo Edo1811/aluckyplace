@@ -31,6 +31,7 @@
 // frame fallback.)
 
 import { isCanvasFrame, frameLayersHTML, fxPreviewHTML, backdropPreviewHTML } from './cosmeticFx.js';
+import { emojiGlyphs, emojiSticker } from './ui/emojiArt.js';
 
 const escHtml = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -427,9 +428,13 @@ export function renderCosmeticPreview(item) {
   }
 
   if (item.category === 'custom_emoji') {
+    // Same SVG stickers players send in guild chat (ui/emojiArt.js).
+    const glyphs = emojiGlyphs(item.preview_key);
     return {
       boxStyle: `background:${rarityCol}10;`,
-      innerHTML: `<span style="font-size:22px;letter-spacing:2px">${v.icon || '😎'}</span>`,
+      innerHTML: glyphs.length
+        ? `<span style="display:inline-flex;gap:4px;align-items:center;vertical-align:middle">${glyphs.map((_, i) => emojiSticker(item.preview_key, i, item.rarity, glyphs.length > 1 ? 34 : 42)).join('')}</span>`
+        : `<span style="font-size:22px;letter-spacing:2px">${v.icon || '😎'}</span>`,
     };
   }
 
