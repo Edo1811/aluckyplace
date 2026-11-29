@@ -3,8 +3,9 @@ import { store, updateBalance } from '../store.js';
 import socket from '../socket.js';
 import {
   $, fmt, esc, hexA, toast, dockHTML, bindNav, onLeave, amountOf,
-  playerFrame, playerName, playerBadge, sheetHTML, openSheet, closeSheets, holdButton, emitBalance,
+  playerFrame, playerName, playerBadge, sheetHTML, openSheet, closeSheets, holdButton, emitBalance, listen,
 } from '../ui/core.js';
+import { emojiSticker, EMOJI_PACKS } from '../ui/emojiArt.js';
 
 const GOAL = 15000;
 const PVP = [['coinflip', '🪙', 'Coinflip'], ['rps', '✊', 'RPS'], ['uno', '🟥', 'Uno'], ['highlow', '🔢', 'High/Low'], ['duels', '⚔️', 'Duels']];
@@ -63,7 +64,24 @@ const STYLE = `
 .sys.gold{color:#e9d27e;border-color:rgba(212,175,55,.2);background:rgba(212,175,55,.05)}
 .sys.em{color:#6ee7b7;border-color:rgba(16,185,129,.2);background:rgba(16,185,129,.05)}
 .compose{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--line);align-items:center}
-.compose .inp{border-radius:22px;padding:11px 16px;font-size:13.5px}
+.compose .inp{border-radius:22px;padding:11px 46px 11px 16px;font-size:13.5px}
+.cpill{flex:1;min-width:0;position:relative;display:flex;align-items:center}
+.ebtn{position:absolute;right:4px;width:36px;height:36px;border-radius:50%;border:none;background:none;cursor:pointer;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.45);transition:color .15s,background .15s}
+.ebtn:hover,.ebtn.on{color:var(--gold);background:rgba(212,175,55,.1)}
+.ebtn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.epick{position:absolute;left:10px;right:10px;bottom:66px;z-index:6;max-height:min(330px,55%);overflow-y:auto;border-radius:18px;background:rgba(16,16,16,.96);border:1px solid rgba(255,255,255,.1);box-shadow:0 20px 50px rgba(0,0,0,.6);padding:10px 10px 6px;display:none;scrollbar-width:thin;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.epick.open{display:block;animation:epickUp .18s ease-out}
+@keyframes epickUp{from{transform:translateY(10px);opacity:0}}
+.epick .pk-h{display:flex;align-items:center;gap:8px;font-size:12px;color:rgba(255,255,255,.5);margin:4px 4px 2px}
+.epick .pk-h i{width:7px;height:7px;border-radius:50%;background:var(--c);box-shadow:0 0 8px var(--c)}
+.epick .pk-g{display:flex;flex-wrap:wrap;gap:2px;margin-bottom:6px}
+.epick .pk-g button{border:none;background:none;border-radius:14px;padding:6px;cursor:pointer;line-height:0}
+.epick .pk-g button:hover{background:rgba(255,255,255,.06)}
+.epick .pk-empty{padding:18px 10px;text-align:center;font-size:13px;color:rgba(255,255,255,.45);display:flex;flex-direction:column;align-items:center;gap:12px}
+.m .stk{line-height:0;padding:2px 0}
+.m .stk.pop{animation:stkPop .42s cubic-bezier(.3,1.6,.5,1)}
+@keyframes stkPop{from{transform:scale(.3);opacity:0}to{transform:none;opacity:1}}
+@media(min-width:900px){.epick{left:20px;right:auto;width:420px;bottom:70px}}
 .send{width:42px;height:42px;border-radius:50%;background:var(--em);border:none;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}
 .send svg{width:17px;height:17px;stroke:#03150e;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .lockveil{position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;background:linear-gradient(to bottom,rgba(5,5,5,.55),rgba(5,5,5,.92) 55%)}
@@ -187,7 +205,9 @@ function shell(app) {
     <div class="gbody">
       <div class="chatcol" id="chatcol">
         <div class="msgs" id="msgs"><div class="vanish">⏳ Messages vanish after 24 hours</div></div>
-        <div class="compose"><input class="inp" id="msgIn" placeholder="Say something…" maxlength="500" autocomplete="off">
+        <div class="epick" id="epick"></div>
+        <div class="compose"><div class="cpill"><input class="inp" id="msgIn" placeholder="Say something…" maxlength="500" autocomplete="off">
+          <button class="ebtn" id="ebtn" aria-label="Custom emoji"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1.8 2 5.2 2 7 0"/><path d="M9 9.5h.01M15 9.5h.01" stroke-width="2.6"/></svg></button></div>
           <button class="send" id="sendBtn" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z"/></svg></button></div>
       </div>
       <aside class="side" id="side"></aside>
@@ -217,7 +237,7 @@ function shell(app) {
   bindNav(app);
   $('sendBtn').addEventListener('click', send);
   $('msgIn').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
-  wireFund(); wireSettings();
+  wireEmoji(); wireFund(); wireSettings();
 }
 
 async function load() {
@@ -288,7 +308,7 @@ function msgHTML(e, prev) {
   const t = `<span class="mtime">${hhmm(e.ts)}</span>`;
   return `<div class="m${me ? ' me' : ''}${cont ? ' cont' : ''}"><div class="mav" data-mem="${esc(e.username)}">${playerFrame(e.username, cos, 34)}</div>
     <div class="mcol"><div class="mwho">${me ? t : ''}${playerName(e.username, cos, 13)}${playerBadge(cos)}${me ? '' : t}</div>
-    <div class="bub">${esc(e.text)}</div></div></div>`;
+    ${e.sticker ? `<div class="stk${e.fresh ? ' pop' : ''}">${emojiSticker(e.sticker.key, e.sticker.i, e.sticker.rarity, 96)}</div>` : `<div class="bub">${esc(e.text)}</div>`}</div></div>`;
 }
 function push(e) {
   const box = $('msgs'); if (!box) return;
@@ -305,6 +325,53 @@ function send() {
   socket.emit('guild:chat:send', { text }); inp.value = '';
 }
 
+// ── custom emoji picker ─────────────────────────────────────────────────────
+const RAR_COL = { Common: '#9ca3af', Rare: '#3b82f6', Epic: '#a855f7', Legendary: '#D4AF37', Exotic: '#f97316' };
+const RAR_ORDER = ['Common', 'Rare', 'Epic', 'Legendary', 'Exotic'];
+let myEmoji = null; // [{ key, name, rarity }] — owned custom_emoji packs, cached per visit
+async function loadMyEmoji() {
+  const me = store.user?.username; if (!me) return [];
+  const r = await api.get(`/profile/${encodeURIComponent(me)}/cosmetics`);
+  const seen = new Set();
+  return (r.cosmetics || [])
+    .filter((c) => c.category === 'custom_emoji' && EMOJI_PACKS[c.preview_key] && !seen.has(c.preview_key) && seen.add(c.preview_key))
+    .map((c) => ({ key: c.preview_key, name: c.name, rarity: c.rarity }))
+    .sort((a, b) => RAR_ORDER.indexOf(b.rarity) - RAR_ORDER.indexOf(a.rarity));
+}
+function paintPicker() {
+  const box = $('epick'); if (!box) return;
+  if (!myEmoji) { box.innerHTML = '<div class="pk-empty">Loading…</div>'; return; }
+  if (!myEmoji.length) {
+    box.innerHTML = `<div class="pk-empty">No emoji packs yet. They drop from shop packs.<button class="btn gold" id="getEmoji">Get emoji</button></div>`;
+    $('getEmoji').addEventListener('click', () => window.__navigate('shop'));
+    return;
+  }
+  box.innerHTML = myEmoji.map((p) => `<div class="pk-h" style="--c:${RAR_COL[p.rarity] || RAR_COL.Common}"><i></i>${esc(p.name)}</div>
+    <div class="pk-g">${EMOJI_PACKS[p.key].map((g, i) => `<button data-k="${esc(p.key)}" data-i="${i}" aria-label="${esc(p.name)} ${g[1]}">${emojiSticker(p.key, i, p.rarity, 48)}</button>`).join('')}</div>`).join('');
+}
+function closePicker() { $('epick')?.classList.remove('open'); $('ebtn')?.classList.remove('on'); }
+async function togglePicker() {
+  const box = $('epick');
+  if (box.classList.contains('open')) return closePicker();
+  box.classList.add('open'); $('ebtn').classList.add('on');
+  paintPicker();
+  try { myEmoji = await loadMyEmoji(); } catch { if (!myEmoji) myEmoji = []; }
+  if (box.classList.contains('open')) paintPicker();
+}
+function wireEmoji() {
+  myEmoji = null;
+  $('ebtn').addEventListener('click', (e) => { e.stopPropagation(); togglePicker(); });
+  $('epick').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const b = e.target.closest('[data-k]'); if (!b) return;
+    if (!G?.unlocked || !G.is_member) return closePicker();
+    socket.emit('guild:chat:emoji', { key: b.dataset.k, i: +b.dataset.i });
+    closePicker();
+  });
+  listen(document, 'click', closePicker);
+  listen(document, 'keydown', (e) => { if (e.key === 'Escape') closePicker(); });
+}
+
 // ── socket (removed again when the page is left) ────────────────────────────
 function bindSocket() {
   const H = {
@@ -314,7 +381,7 @@ function bindSocket() {
       (messages || []).forEach(push);
       if (document.fonts) document.fonts.ready.then(() => { if ($('msgs')) $('msgs').scrollTop = 1e6; });
     },
-    'guild:chat:message': (m) => push(m),
+    'guild:chat:message': (m) => push({ ...m, fresh: true }),
     'guild:chat:error': ({ message }) => toast(message || 'Message not sent', 'amber'),
     'guild:fund:update': ({ guild_id, fund_balance, unlocked }) => {
       if (!G || guild_id !== G.id) return;
@@ -494,4 +561,3 @@ async function joinThis() {
     if (r.status !== 'requested') await load();
   } catch (err) { toast(err.message || 'Could not join', 'red'); }
 }
-
