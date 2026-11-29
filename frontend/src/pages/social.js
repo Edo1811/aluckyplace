@@ -36,7 +36,7 @@ const STYLE = `
 .row .rv{font-size:13.5px;font-weight:700;color:var(--em);white-space:nowrap}
 .row .rv.zero{color:#f87171}
 .row.me{background:rgba(16,185,129,.07);box-shadow:inset 3px 0 0 var(--em)}
-.row.flash{animation:rowFlash 1.4s ease-out}
+.row.lbflash{animation:rowFlash 1.4s ease-out}
 @keyframes rowFlash{0%,30%{background:rgba(16,185,129,.25)}100%{background:rgba(16,185,129,.07)}}
 .pin{position:sticky;bottom:0;z-index:4;padding:10px 12px 12px;background:linear-gradient(to top,var(--bg) 70%,rgba(5,5,5,0))}
 .pin .rows{margin:0;border-color:rgba(16,185,129,.28)}
@@ -117,7 +117,7 @@ const STYLE = `
 .lrow .rv{font-size:14px;font-weight:700;color:rgba(255,244,214,.85);white-space:nowrap;font-variant-numeric:tabular-nums}
 .lrow .rv.zero{color:#f87171}
 .lrow.me{outline:1px solid rgba(255,255,255,.16);opacity:1!important}
-.lrow.flash{animation:rowFlash 1.4s ease-out}
+.lrow.lbflash{animation:rowFlash 1.4s ease-out}
 .lbpin{position:fixed;left:50%;bottom:calc(76px + env(safe-area-inset-bottom));z-index:6;width:min(596px,calc(100% - 24px));transform:translate(-50%,40px);opacity:0;pointer-events:none;transition:transform .3s cubic-bezier(.2,1,.3,1),opacity .2s}
 .lbpin.on{transform:translate(-50%,0);opacity:1;pointer-events:auto}
 .lbpin .lrow{margin:0;background:linear-gradient(90deg,var(--glow,transparent) 0,rgba(12,12,12,.95) 70%),#0c0c0c;box-shadow:0 10px 40px rgba(0,0,0,.7)}
@@ -231,7 +231,7 @@ async function renderLB() {
   $('jump').addEventListener('click', () => {
     const r = document.querySelector(`#lbrows .lrow[data-u="${CSS.escape(store.user?.username || '')}"]`) || document.querySelector(`#lbTop [data-u="${CSS.escape(store.user?.username || '')}"]`);
     if (!r) return toast(`You're #${fmt(lb.me?.rank || 0)} — outside the top ${lb.leaderboard.length}`);
-    r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash');
+    r.classList.remove('lbflash'); void r.offsetWidth; r.classList.add('lbflash');
     r.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
 
