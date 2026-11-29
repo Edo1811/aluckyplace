@@ -160,7 +160,7 @@ export function toast(msg, kind = '') {
 // Every page renders its own <div class="sheet" id="..."> markup; these open/close them.
 function backdrop() {
   let b = document.querySelector('.backdrop');
-  if (!b) { b = document.createElement('div'); b.className = 'backdrop'; document.body.appendChild(b); b.addEventListener('click', closeSheets); }
+  if (!b) { b = document.createElement('div'); b.className = 'backdrop'; document.body.appendChild(b); b.addEventListener('click', () => closeSheets()); }
   return b;
 }
 export function openSheet(id) {
