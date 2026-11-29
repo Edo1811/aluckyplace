@@ -8,7 +8,9 @@
 // Events:
 //   C→S guild:enter        — join your guild room, get presence + history
 //   C→S guild:chat:send    { text }
+//   C→S guild:chat:emoji   { key, i }   — send a custom emoji sticker you own
 //   S→C guild:chat:message { message_id, username, text, ts }
+//                       or { message_id, username, sticker: { key, i, rarity }, ts }
 //   S→C guild:chat:history { messages: [...] }   (only if guild unlocked)
 //   S→C guild:member:online{ user_id, online }
 //   S→C guild:fund:update  { guild_id, fund_balance, unlocked }  (from guild-routes)
@@ -20,6 +22,22 @@ const { allow } = require('../util/throttle');
 
 const CHAT_TTL = 60 * 60 * 24; // 24h, per architecture.md
 const CHAT_MAX = 50;
+
+// custom_emoji preview_key → glyph count. Keep in sync with EMOJI_PACKS in
+// frontend/src/ui/emojiArt.js (that's where the art lives).
+const EMOJI_GLYPHS = {
+  emoji_slot_spin: 1, emoji_clover: 1, emoji_dice: 1, emoji_joker: 1,
+  emoji_skull_set: 2, emoji_flame_set: 2, emoji_gem_set: 2, emoji_crown_set: 2,
+  emoji_bolt_set: 2, emoji_dragon_set: 2, emoji_phoenix_set: 2, emoji_cosmic_set: 2,
+};
+
+async function postChat(io, guildId, msg) {
+  const key = `guild:chat:${guildId}`;
+  await redis.lpush(key, JSON.stringify(msg));
+  await redis.ltrim(key, 0, CHAT_MAX - 1);
+  await redis.expire(key, CHAT_TTL);
+  io.to(`guild:${guildId}`).emit('guild:chat:message', msg);
+}
 
 async function membershipInfo(userId) {
   const r = await query(
@@ -73,13 +91,37 @@ function registerGuildHandlers(io, socket) {
         text: String(text).slice(0, 500),
         ts: Date.now(),
       };
-      const key = `guild:chat:${info.id}`;
-      await redis.lpush(key, JSON.stringify(msg));
-      await redis.ltrim(key, 0, CHAT_MAX - 1);
-      await redis.expire(key, CHAT_TTL);
-      io.to(`guild:${info.id}`).emit('guild:chat:message', msg);
+      await postChat(io, info.id, msg);
     } catch (e) {
       console.error('[guild:chat:send]', e.message);
+    }
+  });
+
+  // Custom emoji sticker — only packs you own, only glyphs that exist.
+  socket.on('guild:chat:emoji', async ({ key, i } = {}) => {
+    try {
+      const count = Object.prototype.hasOwnProperty.call(EMOJI_GLYPHS, key) ? EMOJI_GLYPHS[key] : 0;
+      if (!count || !Number.isInteger(i) || i < 0 || i >= count) return;
+      if (!allow(socket, 'guildChat', { gapMs: 500, max: 8, windowMs: 10000 }))
+        return socket.emit('guild:chat:error', { message: 'Slow down a little' });
+      const info = await membershipInfo(userId);
+      if (!info || !info.unlocked) return;
+      const own = await query(
+        `SELECT cc.rarity
+         FROM user_cosmetics uc JOIN cosmetics_catalog cc ON cc.id = uc.cosmetic_id
+         WHERE uc.user_id = $1 AND cc.category = 'custom_emoji' AND cc.preview_key = $2
+         LIMIT 1`,
+        [userId, key]
+      );
+      if (!own.rows.length) return socket.emit('guild:chat:error', { message: "You don't own that emoji pack" });
+      await postChat(io, info.id, {
+        message_id: uuidv4(),
+        username,
+        sticker: { key, i, rarity: own.rows[0].rarity },
+        ts: Date.now(),
+      });
+    } catch (e) {
+      console.error('[guild:chat:emoji]', e.message);
     }
   });
 
