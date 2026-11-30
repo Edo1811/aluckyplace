@@ -9,7 +9,7 @@ const CSS = `
 .land .veil{position:absolute;inset:0;background:radial-gradient(75% 60% at 50% 48%,rgba(5,5,5,.9),rgba(5,5,5,.45) 70%,rgba(5,5,5,.15));pointer-events:none}
 .land .center{position:relative;z-index:2;height:100%;overflow-y:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:28px 18px calc(24px + env(safe-area-inset-bottom));scrollbar-width:none}
 .land .center::-webkit-scrollbar{display:none}
-.logo{font-size:44px;font-weight:700;letter-spacing:-.015em;line-height:1.02;text-align:center}
+.logo{margin:0;font-size:44px;font-weight:700;letter-spacing:-.015em;line-height:1.02;text-align:center}
 .logo .a{color:var(--gold);text-shadow:0 0 28px rgba(212,175,55,.45)}
 .logo .q{color:var(--em)}
 .tagline{font-size:14px;font-style:italic;color:rgba(255,255,255,.45);margin-top:10px;text-align:center}
@@ -59,7 +59,7 @@ export function renderLanding(app) {
   <div class="land">
     <canvas id="rain"></canvas><div class="veil"></div>
     <div class="center">
-      <div class="logo"><span class="a">A</span> <span class="q">"</span>lucky<span class="q">"</span> place</div>
+      <h1 class="logo"><span class="a">A</span> <span class="q">"</span>lucky<span class="q">"</span> place</h1>
       <div class="tagline">Gamble. Win big. Lose it all. Repeat.</div>
       <form class="lform" id="lform" novalidate>
         <div class="lseg" id="lseg"><div class="knob"></div><button type="button" class="on" data-m="in">Log in</button><button type="button" data-m="up">Sign up</button></div>
