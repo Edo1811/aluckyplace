@@ -1,6 +1,8 @@
 const { generateSeed, deriveFloat, recordResult } = require('./provably-fair');
 const { query, getClient } = require('../db');
 const { recordSoloResult } = require('../progression');
+const stakes = require('../economy/stakes');
+const { allow } = require('../util/throttle');
 
 // crash_point = max(1.00, 0.99 / (1 - h)), h uniform in [0, 1)
 // → P(crash >= x) = 0.99 / x for every x >= 1: a flat 1% house edge on any
@@ -19,8 +21,7 @@ let gameState = {
   hash: null,
   crashPoint: null,
   startedAt: null,
-  bets: {},           // userId -> { amount, username, cashedOut, cashoutMultiplier }
-  chat: [],
+  bets: {},           // userId -> { amount, username, cashedOut, cashoutMultiplier, pending }
 };
 
 let gameInterval = null;
@@ -44,7 +45,6 @@ function startBettingPhase() {
     startedAt: null,
     bettingEndsAt: Date.now() + 6000,
     bets: {},
-    chat: [],
   };
 
   if (io_ref) {
@@ -75,7 +75,7 @@ function startActivePhase() {
     // as long as the round's crash point is at or above the target.
     const reach = Math.min(mult, gameState.crashPoint);
     for (const [userId, bet] of Object.entries(gameState.bets)) {
-      if (!bet.cashedOut && bet.autoCashout && bet.autoCashout <= reach) cashOut(userId, bet.autoCashout, 'auto');
+      if (!bet.pending && !bet.cashedOut && bet.autoCashout && bet.autoCashout <= reach) cashOut(userId, bet.autoCashout, 'auto');
     }
 
     if (mult >= gameState.crashPoint) {
@@ -86,54 +86,82 @@ function startActivePhase() {
 }
 
 async function endRound() {
-  gameState.phase = 'crashed';
-  const crashedAt = parseFloat(gameState.crashPoint.toFixed(2));
+  const round = gameState;
+  round.phase = 'crashed';
+  const crashedAt = parseFloat(round.crashPoint.toFixed(2));
 
   if (io_ref) io_ref.to('crash').emit('crash:crash', {
-    round_id:    gameState.roundId,
+    round_id:    round.roundId,
     crash_point: crashedAt,
-    seed:        gameState.seed,
+    seed:        round.seed,
   });
 
-  // Settle bets — forfeit uncashed
-  const bets = Object.entries(gameState.bets);
-  for (const [userId, bet] of bets) {
-    if (!bet.cashedOut) {
-      // Loss — already deducted, nothing to do
-      // Record result
-      let client;
-      try {
-        client = await getClient();
-        await client.query('BEGIN');
-        await recordResult(client, {
-          userId, game: 'crash', betAmount: bet.amount, payoutAmount: 0,
-          seed: gameState.seed, hash: gameState.hash, nonce: 0,
-          extra: { crash_point: crashedAt, cashed_out: false },
-        });
-        const balRes = await client.query(`SELECT cc_balance FROM users WHERE id = $1`, [userId]);
-        await recordSoloResult(client, {
-          userId, game: 'crash', betAmount: bet.amount, payoutAmount: 0,
-          ccBalanceAfter: balRes.rows[0]?.cc_balance ?? 0,
-        });
-        await client.query('COMMIT');
-      } catch (e) {
-        if (client) await client.query('ROLLBACK').catch(() => {});
-        console.error('[crash] record loss:', e.message);
-      } finally {
-        if (client) client.release();
-      }
-    }
+  // The next round never waits on the database.
+  setTimeout(startBettingPhase, 2000);
+
+  // Uncashed bets lost — the stake was taken at bet time. A bet still pending
+  // here is refunded by crash:bet itself once its deduction comes back.
+  const losers = Object.entries(round.bets).filter(([, b]) => !b.pending && !b.cashedOut);
+  if (losers.length) settleLosses(round, crashedAt, losers).catch((e) => console.error('[crash] settle losses:', e.message));
+}
+
+// History rows for every loser in one statement, then progression per player
+// in the background, a few at a time so the pool stays free for live games.
+async function settleLosses(round, crashedAt, losers) {
+  const ids = losers.map(([id]) => id);
+  let client;
+  try {
+    client = await getClient();
+    await client.query('BEGIN');
+    await stakes.close(client, ids, 'crash');
+    await client.query(
+      `INSERT INTO game_results (user_id, game, bet_amount, payout_amount, net, server_seed, server_hash, nonce, extra)
+       SELECT u, 'crash', a, 0, -a, $3, $4, 0, $5::jsonb
+       FROM unnest($1::uuid[], $2::bigint[]) AS x(u, a)`,
+      [ids, losers.map(([, b]) => b.amount), round.seed, round.hash, JSON.stringify({ crash_point: crashedAt, cashed_out: false })]
+    );
+    await client.query('COMMIT');
+  } catch (e) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    console.error('[crash] record losses:', e.message);
+    await stakes.closeQuietly(ids, 'crash');
+  } finally {
+    if (client) client.release();
   }
 
-  setTimeout(startBettingPhase, 2000);
+  const bal = await query(`SELECT id, cc_balance FROM users WHERE id = ANY($1::uuid[])`, [ids]).catch(() => ({ rows: [] }));
+  const balances = new Map(bal.rows.map((r) => [r.id, Number(r.cc_balance)]));
+  const queue = losers.slice();
+  const worker = async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      const [userId, bet] = next;
+      let c;
+      try {
+        c = await getClient();
+        await c.query('BEGIN');
+        await recordSoloResult(c, {
+          userId, game: 'crash', betAmount: bet.amount, payoutAmount: 0,
+          ccBalanceAfter: balances.get(userId) ?? 0,
+        });
+        await c.query('COMMIT');
+      } catch (e) {
+        if (c) await c.query('ROLLBACK').catch(() => {});
+        console.error('[crash] loss progression:', e.message);
+      } finally {
+        if (c) c.release();
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
 }
 
 // Single cash-out path for manual and auto. Marks the bet synchronously so a
 // bet can never be paid twice or also be recorded as a loss.
 async function cashOut(userId, mult, source) {
-  const bet = gameState.bets[userId];
-  if (!bet || bet.cashedOut) return;
-  const roundId = gameState.roundId;
+  const round = gameState;
+  const bet = round.bets[userId];
+  if (!bet || bet.pending || bet.cashedOut) return;
+  const roundId = round.roundId;
   const payout = Math.floor(bet.amount * mult);
   bet.cashedOut = true;
   bet.cashoutMultiplier = mult;
@@ -147,10 +175,11 @@ async function cashOut(userId, mult, source) {
       `UPDATE users SET cc_balance = cc_balance + $1 WHERE id = $2 RETURNING cc_balance`,
       [payout, userId]
     );
+    await stakes.close(client, userId, 'crash');
     await recordResult(client, {
       userId, game: 'crash', betAmount: bet.amount, payoutAmount: payout,
-      seed: gameState.seed, hash: gameState.hash, nonce: 0,
-      extra: { cashout_multiplier: m, crash_point: gameState.crashPoint, cashed_out: true, auto: source === 'auto' },
+      seed: round.seed, hash: round.hash, nonce: 0,
+      extra: { cashout_multiplier: m, crash_point: round.crashPoint, cashed_out: true, auto: source === 'auto' },
     });
     await recordSoloResult(client, {
       userId, game: 'crash', betAmount: bet.amount, payoutAmount: payout,
@@ -176,12 +205,12 @@ function registerCrashHandlers(io, socket) {
     startBettingPhase();
   }
 
-  socket.join('crash');
-
-  // Send current state to new joiner — and again whenever the crash page asks
-  // (the page can be opened long after the socket connected).
+  // The crash room (10 ticks a second) is opt-in: the crash page joins it with
+  // crash:sync and leaves with crash:leave, so players elsewhere on the site
+  // don't receive a stream they never look at.
   const sendState = () => {
     const mine = socket.user ? gameState.bets[socket.user.userId] : null;
+    const placed = mine && !mine.pending ? mine : null;
     socket.emit('crash:state', {
       phase:      gameState.phase,
       round_id:   gameState.roundId,
@@ -189,14 +218,14 @@ function registerCrashHandlers(io, socket) {
       started_at: gameState.startedAt,
       multiplier: gameState.phase === 'active' ? parseFloat(currentMultiplier().toFixed(2)) : 1,
       betting_ms_left: gameState.phase === 'betting' ? Math.max(0, (gameState.bettingEndsAt || 0) - Date.now()) : 0,
-      my_bet:     mine ? mine.amount : 0,
-      cashed_out: mine && mine.cashedOut ? parseFloat(mine.cashoutMultiplier.toFixed(2)) : 0,
+      my_bet:     placed ? placed.amount : 0,
+      cashed_out: placed && placed.cashedOut ? parseFloat(placed.cashoutMultiplier.toFixed(2)) : 0,
     });
   };
-  sendState();
-  socket.on('crash:sync', sendState);
+  socket.on('crash:sync', () => { socket.join('crash'); sendState(); });
+  socket.on('crash:leave', () => socket.leave('crash'));
 
-  socket.on('crash:bet', async ({ round_id, amount, auto_cashout }) => {
+  socket.on('crash:bet', async ({ round_id, amount, auto_cashout } = {}) => {
     if (!socket.user) return;
     if (gameState.phase !== 'betting') return socket.emit('crash:error', { message: 'Betting window closed' });
     if (round_id !== gameState.roundId) return;
@@ -211,33 +240,43 @@ function registerCrashHandlers(io, socket) {
       autoCashout = Math.floor(Number(auto_cashout) * 100) / 100;
       if (!Number.isFinite(autoCashout) || autoCashout < 1.01 || autoCashout > 1000) return socket.emit('crash:error', { message: 'Auto cash-out must be between 1.01× and 1000×' });
     }
+    if (!allow(socket, 'crashBet', { gapMs: 250, max: 20, windowMs: 10000 })) return;
+
+    // Reserve the seat before the first await: a double tap now gets
+    // "Already bet" instead of taking a second stake that then vanished.
+    const round = gameState;
+    const seat = { amount: bet, username, cashedOut: false, cashoutMultiplier: null, autoCashout, pending: true };
+    round.bets[userId] = seat;
 
     try {
-      const result = await query(
-        `UPDATE users SET cc_balance = cc_balance - $1 WHERE id = $2 AND cc_balance >= $1 RETURNING cc_balance`,
-        [bet, userId]
-      );
-      if (result.rows.length === 0) return socket.emit('crash:error', { message: 'Insufficient balance' });
-
-      gameState.bets[userId] = { amount: bet, username, cashedOut: false, cashoutMultiplier: null, autoCashout };
-      socket.emit('crash:bet:confirm', { round_id, amount: bet, auto_cashout: autoCashout, cc_balance: result.rows[0].cc_balance });
-    } catch (e) { socket.emit('crash:error', { message: 'Server error' }); }
+      const balance = await stakes.take({ query }, userId, 'crash', { cost: bet });
+      if (balance === null) {
+        delete round.bets[userId];
+        return socket.emit('crash:error', { message: 'Insufficient balance' });
+      }
+      if (round.phase === 'crashed') {
+        // The DB was slower than the whole round — give it back.
+        delete round.bets[userId];
+        await query(`UPDATE users SET cc_balance = cc_balance + $1 WHERE id = $2`, [bet, userId]);
+        await stakes.close({ query }, userId, 'crash');
+        return socket.emit('crash:error', { message: 'Betting window closed — bet refunded' });
+      }
+      seat.pending = false;
+      socket.emit('crash:bet:confirm', { round_id, amount: bet, auto_cashout: autoCashout, cc_balance: balance });
+    } catch (e) {
+      if (round.bets[userId] === seat && seat.pending) delete round.bets[userId];
+      console.error('[crash:bet]', e.message);
+      socket.emit('crash:error', { message: 'Server error' });
+    }
   });
 
-  socket.on('crash:cashout', ({ round_id }) => {
+  socket.on('crash:cashout', ({ round_id } = {}) => {
     if (!socket.user) return;
     if (gameState.phase !== 'active') return;
     if (round_id !== gameState.roundId) return;
     const mult = currentMultiplier();
     if (mult >= gameState.crashPoint) return; // between the crash and the next tick — too late
     cashOut(socket.user.userId, mult, 'manual');
-  });
-
-  socket.on('crash:chat', ({ text }) => {
-    if (!socket.user || !text) return;
-    const msg = { username: socket.user.username, text: String(text).slice(0, 200), ts: Date.now() };
-    gameState.chat.push(msg);
-    io.to('crash').emit('crash:chat:message', msg);
   });
 }
 

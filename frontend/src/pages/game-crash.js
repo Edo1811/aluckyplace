@@ -1,6 +1,6 @@
 import socket from '../socket.js';
 import { store } from '../store.js';
-import { $, fmt, toast, later, every } from '../ui/core.js';
+import { $, fmt, toast, later, every, onLeave } from '../ui/core.js';
 import { gameShell, fitCanvas, loop, on, syncBalance } from '../games/shell.js';
 import { pressPad, EM, RED, w } from '../games/draw.js';
 
@@ -247,8 +247,12 @@ export function renderCrash(app) {
     'crash:error': ({ message }) => { toast(message || 'Crash error', 'red'); queued = 0; if (auto.running) stopAuto(); paintActions(); me(); },
   });
 
-  // Ask for the current round (the server only pushes it on connect).
+  // Join the crash room and get the current round. The server only streams
+  // ticks to players on this page, so re-join after a reconnect and leave on exit.
   socket.emit('crash:sync');
+  const resync = () => socket.emit('crash:sync');
+  socket.on('auth:ok', resync);
+  onLeave(() => { socket.off('auth:ok', resync); socket.emit('crash:leave'); });
 
   every(250, () => {
     const p = $('crPhase'); if (!p) return;

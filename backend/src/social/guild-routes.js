@@ -577,8 +577,9 @@ module.exports = function makeGuildRouter(io) {
     const client = await getClient();
     try {
       const g = await client.query(`SELECT owner_id FROM guilds WHERE id = $1`, [guildId]);
-      if (!g.rows.length) { client.release(); return res.status(404).json({ error: 'Guild not found' }); }
-      if (g.rows[0].owner_id !== req.user.userId) { client.release(); return res.status(403).json({ error: 'Owner only' }); }
+      // (no client.release() here — the finally below already releases it)
+      if (!g.rows.length) return res.status(404).json({ error: 'Guild not found' });
+      if (g.rows[0].owner_id !== req.user.userId) return res.status(403).json({ error: 'Owner only' });
 
       await client.query('BEGIN');
       // Explicit dependent deletes so this works regardless of FK cascade config.

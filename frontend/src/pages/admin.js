@@ -200,7 +200,7 @@ async function overview() {
 }
 
 // ── slots warmth ─────────────────────────────────────────────────────────────
-const MOODS = [['cold', 80, 'red'], ['normal', 92, ''], ['warm', 100, 'em'], ['hot', 110, 'gold']];
+const MOODS = [['cold', 80, 'red'], ['normal', 92, ''], ['warm', 98, 'em'], ['hot', 99, 'gold']];
 const moodCls = (m) => (MOODS.find((x) => x[0] === m) || [])[2] || '';
 const dayLabel = (d, i) => (i ? new Date(d.date + 'T12:00').toLocaleDateString('en-GB', { weekday: 'short' }) : 'Today');
 

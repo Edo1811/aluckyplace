@@ -2,6 +2,7 @@ const { query, getClient } = require('../db');
 const { redis } = require('../redis');
 const { v4: uuidv4 } = require('uuid');
 const { recordPvpResult } = require('../progression');
+const stakes = require('../economy/stakes');
 
 const router = require('express').Router();
 
@@ -32,20 +33,34 @@ const queues = new Map();
 
 function queueKey(game, bracket) { return `${game}:${bracket}`; }
 
+// A dropped connection gets this long to come back before the match is forfeited.
+const GRACE_MS = 15000;
+const graceTimers = new Map(); // userId -> timeout
+
 function registerPvpHandlers(io, socket) {
 
   if (socket.user) {
-    userSocket.set(socket.user.userId, socket);
+    const { userId } = socket.user;
+    userSocket.set(userId, socket);
+    // Back within the grace period — the match just carries on on this socket.
+    if (graceTimers.has(userId)) {
+      clearTimeout(graceTimers.get(userId));
+      graceTimers.delete(userId);
+      console.log(`[pvp] ${socket.user.username} reconnected in time`);
+    }
   }
 
   // ── JOIN QUEUE ──────────────────────────────────────────────────────────────
   socket.on('pvp:queue:join', async ({ game }) => {
     if (!socket.user) return;
     const { userId, username } = socket.user;
+    if (userMatch.has(userId)) return socket.emit('pvp:error', { message: 'You are already in a match' });
 
     try {
       const userResult = await query('SELECT cc_balance FROM users WHERE id = $1', [userId]);
       if (!userResult.rows.length) return;
+      // Re-check after the await: a match may have started meanwhile.
+      if (userMatch.has(userId)) return socket.emit('pvp:error', { message: 'You are already in a match' });
       const ccBalance = Number(userResult.rows[0].cc_balance);
       const bracket   = getBracket(ccBalance);
       const key       = queueKey(game, bracket);
@@ -53,8 +68,9 @@ function registerPvpHandlers(io, socket) {
       if (!queues.has(key)) queues.set(key, []);
       const q = queues.get(key);
 
-      // Don't double-add
-      if (q.find(p => p.userId === userId)) return;
+      // One queue at a time: a re-join (e.g. after a balance change moved
+      // you to another bracket) replaces the old entry instead of adding a second.
+      removeFromAllQueues(userId);
       q.push({ userId, username, ccBalance, socketId: socket.id });
       console.log(`[pvp] ${username} joined queue: ${key} — queue size: ${q.length}`);
 
@@ -175,33 +191,50 @@ function registerPvpHandlers(io, socket) {
   socket.on('disconnect', () => {
     if (!socket.user) return;
     const { userId } = socket.user;
+    // An older tab closing must not take the live socket (or the match) with it.
+    if (userSocket.get(userId) !== socket) return;
+    const other = [...io.sockets.sockets.values()].find((s) => s !== socket && s.connected && s.user && s.user.userId === userId);
+    if (other) { userSocket.set(userId, other); return; }
+
     userSocket.delete(userId);
     removeFromAllQueues(userId);
 
     const matchId = userMatch.get(userId);
-    if (!matchId) return;
-    const match = matches.get(matchId);
-    if (!match) return;
+    if (!matchId || !matches.has(matchId)) return;
 
-    const isP1     = match.player1.userId === userId;
-    const winnerId = isP1 ? match.player2.userId : match.player1.userId;
-
-    if (match.phase === 'betting') {
-      // Both back to queue
-      endMatch(match, null, 'opponent_left_betting');
-      const p1s = userSocket.get(match.player1.userId);
-      const p2s = userSocket.get(match.player2.userId);
-      if (p1s) p1s.emit('pvp:opponent_left', { match_id: matchId, phase: 'betting' });
-      if (p2s) p2s.emit('pvp:opponent_left', { match_id: matchId, phase: 'betting' });
-    } else if (match.phase === 'active') {
-      autoWin(io, match, winnerId);
-    }
+    // Network blip? Give them GRACE_MS to reconnect before anyone loses anything.
+    clearTimeout(graceTimers.get(userId));
+    graceTimers.set(userId, setTimeout(() => {
+      graceTimers.delete(userId);
+      if (userSocket.has(userId)) return; // came back
+      forfeit(io, userId, matchId);
+    }, GRACE_MS));
   });
+}
+
+function forfeit(io, userId, matchId) {
+  const match = matches.get(matchId);
+  if (!match || userMatch.get(userId) !== matchId) return;
+
+  const isP1     = match.player1.userId === userId;
+  const winnerId = isP1 ? match.player2.userId : match.player1.userId;
+
+  if (match.phase === 'betting') {
+    // Both back to queue
+    endMatch(match, null, 'opponent_left_betting');
+    const p1s = userSocket.get(match.player1.userId);
+    const p2s = userSocket.get(match.player2.userId);
+    if (p1s) p1s.emit('pvp:opponent_left', { match_id: matchId, phase: 'betting' });
+    if (p2s) p2s.emit('pvp:opponent_left', { match_id: matchId, phase: 'betting' });
+  } else if (match.phase === 'active') {
+    autoWin(io, match, winnerId);
+  }
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function createMatch(io, game, p1, p2) {
+  if (p1.userId === p2.userId) return console.warn(`[pvp] refused to pair ${p1.username} with themselves`);
   const matchId = uuidv4();
   const match = {
     matchId, game,
@@ -282,33 +315,28 @@ async function lockBets(io, match) {
   const pot = bet1 + bet2;
   match.phase = 'deducting';
 
-  // Deduct both bets atomically
+  // Deduct both bets atomically, and record both as open stakes so a restart
+  // mid-match refunds them instead of losing the pot.
   let client;
   try {
     client = await getClient();
     await client.query('BEGIN');
-    const d1 = await client.query(
-      `UPDATE users SET cc_balance = cc_balance - $1 WHERE id = $2 AND cc_balance >= $1 RETURNING cc_balance`,
-      [bet1, player1.userId]
-    );
-    if (!d1.rows.length) { await client.query('ROLLBACK'); client.release(); return abortMatch(io, match, 'p1_insufficient'); }
-    const d2 = await client.query(
-      `UPDATE users SET cc_balance = cc_balance - $1 WHERE id = $2 AND cc_balance >= $1 RETURNING cc_balance`,
-      [bet2, player2.userId]
-    );
-    if (!d2.rows.length) {
-      await client.query('ROLLBACK'); client.release();
-      // Refund p1
-      await query(`UPDATE users SET cc_balance = cc_balance + $1 WHERE id = $2`, [bet1, player1.userId]);
+    const d1 = await stakes.take(client, player1.userId, 'pvp', { cost: bet1 });
+    if (d1 === null) { await client.query('ROLLBACK'); return abortMatch(io, match, 'p1_insufficient'); }
+    const d2 = await stakes.take(client, player2.userId, 'pvp', { cost: bet2 });
+    if (d2 === null) {
+      // The rollback also undoes p1's deduction — there's nothing to refund by
+      // hand. (The old code refunded p1 again here, which printed bet1 CC.)
+      await client.query('ROLLBACK');
       return abortMatch(io, match, 'p2_insufficient');
     }
     await client.query('COMMIT');
-    client.release();
   } catch (e) {
     if (client) await client.query('ROLLBACK').catch(() => {});
-    if (client) client.release();
     console.error('[pvp:lockBets]', e.message);
     return abortMatch(io, match, 'error');
+  } finally {
+    if (client) client.release();
   }
 
   match.phase = 'active';
@@ -717,6 +745,23 @@ function applyCard(match, playerId, card) {
 }
 
 // ── Award winner ──────────────────────────────────────────────────────────────
+// Pay the pot and close both open stakes in one transaction.
+async function payPot(p1, p2, pot, winnerId) {
+  let client;
+  try {
+    client = await getClient();
+    await client.query('BEGIN');
+    await client.query(`UPDATE users SET cc_balance = cc_balance + $1 WHERE id = $2`, [pot, winnerId]);
+    await stakes.close(client, [p1, p2], 'pvp');
+    await client.query('COMMIT');
+  } catch (e) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    console.error('[pvp] pay pot:', e.message);
+  } finally {
+    if (client) client.release();
+  }
+}
+
 async function awardWinner(io, match, winnerId) {
   if (match.phase === 'ended') return;
   match.phase = 'ended';
@@ -724,9 +769,7 @@ async function awardWinner(io, match, winnerId) {
   const { matchId, player1, player2, pot, seed, hash, game, bet1, bet2 } = match;
   const loserId = player1.userId === winnerId ? player2.userId : player1.userId;
 
-  try {
-    await query(`UPDATE users SET cc_balance = cc_balance + $1 WHERE id = $2`, [pot, winnerId]);
-  } catch (e) { console.error('[pvp] award winner:', e.message); }
+  await payPot(player1.userId, player2.userId, pot, winnerId);
 
   // Persist match history + progression (architecture invariant — pvp_matches
   // was never being written before this).
@@ -762,7 +805,7 @@ async function autoWin(io, match, winnerId) {
   match.phase = 'ended';
 
   const { player1, player2, pot, game, bet1, bet2, seed, hash } = match;
-  if (pot) await query(`UPDATE users SET cc_balance = cc_balance + $1 WHERE id = $2`, [pot, winnerId]).catch(() => {});
+  if (pot) await payPot(player1.userId, player2.userId, pot, winnerId);
 
   // Only a real match (bets locked, game started) is worth recording —
   // disconnects during the betting/queue phase never reached that point.

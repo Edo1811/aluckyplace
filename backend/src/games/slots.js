@@ -12,16 +12,17 @@ const SYMBOLS  = ['Diamond', 'Star', 'Dollar', 'Bell', 'Cherry'];
 // over all 125 reel combinations with 2+ Cherry = 1x money back):
 //   cold   [3,6,12,16,27]  RTP 80.1%  hits 40.7%
 //   normal [3,6,12,19,39]  RTP 91.8%  hits 50.8%
-//   warm   [3,6,11,12,37]  RTP 100.0% hits 56.4%
-//   hot    [3,6, 7,12,38]  RTP 110.0% hits 62.1%
-// Picked 25/40/25/10 → long-run average ≈ 92.7%.
+//   warm   [3,6,10,14,37]  RTP 97.9%  hits 55.4%
+//   hot    [3,6,10,14,38]  RTP 99.4%  hits 56.4%
+// No mood may go above 100%: a scripted spinner on a >100% day just prints CC.
+// Picked 25/40/25/10 → long-run average ≈ 91.2%.
 // The day is decided by an HMAC of the Berlin date with a server secret, so
 // players can't predict tomorrow; it's stored on every result for the admin view.
 const MOODS = [
   { name: 'cold',   weights: [3, 6, 12, 16, 27], rtp: 0.801, chance: 0.25 },
   { name: 'normal', weights: [3, 6, 12, 19, 39], rtp: 0.918, chance: 0.40 },
-  { name: 'warm',   weights: [3, 6, 11, 12, 37], rtp: 1.000, chance: 0.25 },
-  { name: 'hot',    weights: [3, 6,  7, 12, 38], rtp: 1.100, chance: 0.10 },
+  { name: 'warm',   weights: [3, 6, 10, 14, 37], rtp: 0.979, chance: 0.25 },
+  { name: 'hot',    weights: [3, 6, 10, 14, 38], rtp: 0.994, chance: 0.10 },
 ];
 const berlinDate = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(d); // YYYY-MM-DD
 

@@ -1,9 +1,13 @@
 const { generateSeed, deriveFloats, nextNonce, recordResult } = require('./provably-fair');
 const { getClient, query } = require('../db');
 const { recordSoloResult } = require('../progression');
+const stakes = require('../economy/stakes');
+const { allow } = require('../util/throttle');
 
 // Active games: userId -> gameState
 const activeGames = new Map();
+// Users whose deal is in flight — a second Deal tap is ignored instead of taking a second stake.
+const dealing = new Set();
 
 // ── Deck helpers ──────────────────────────────────────────────────────────────
 const RANKS = ['A','2','3','4','5','6','7','8','9','10','J','Q','K'];
@@ -122,13 +126,17 @@ function registerBlackjackHandlers(io, socket) {
     const userId = socket.user.userId;
     bet = Math.floor(Number(bet));
     if (!Number.isSafeInteger(bet) || bet < 10) return socket.emit('blackjack:error', { message: 'Minimum bet is 10 CC' });
+    if (dealing.has(userId)) return;
     if (activeGames.has(userId)) {
       // Unfinished hand from before a page leave — resume it.
       const g = activeGames.get(userId);
       socket.emit('blackjack:resume', { bet: g.bet, staked: g.handBets.reduce((a, b) => a + b, 0), side_bet: g.sideBet });
+      if (g.phase !== 'player') return; // mid-settle — the result is on its way
       return emitState(socket, g);
     }
+    if (!allow(socket, 'bjDeal', { gapMs: 250, max: 40, windowMs: 10000 })) return;
 
+    dealing.add(userId);
     try {
       const sides = { pp: cleanSide(side && side.pp, bet), t3: cleanSide(side && side.t3, bet) };
       const sideBet = sides.pp + sides.t3;
@@ -148,12 +156,10 @@ function registerBlackjackHandlers(io, socket) {
       const sideResults = settleSides(sides, playerHand, dealerHand[0]);
       const sidePayout  = sideResults.reduce((a, s) => a + s.payout, 0);
 
-      // Deduct stake + side bets, credit any side bet win, all in one guarded update
-      const deduct = await query(
-        `UPDATE users SET cc_balance = cc_balance - $1 + $3 WHERE id = $2 AND cc_balance >= $1 RETURNING cc_balance`,
-        [bet + sideBet, userId, sidePayout]
-      );
-      if (deduct.rows.length === 0) return socket.emit('blackjack:error', { message: 'Insufficient balance' });
+      // Deduct stake + side bets, credit any side bet win, all in one guarded update.
+      // Only the main bet stays open (side bets are settled right here).
+      const balance = await stakes.take({ query }, userId, 'blackjack', { cost: bet + sideBet, stake: bet, credit: sidePayout });
+      if (balance === null) return socket.emit('blackjack:error', { message: 'Insufficient balance' });
 
       const gameData = {
         userId, bet, seed, hash, nonce, shoe, idx,
@@ -164,7 +170,8 @@ function registerBlackjackHandlers(io, socket) {
         splitCount: 0,
         dealerHand,
         phase: 'player',
-        cc_balance: deduct.rows[0].cc_balance,
+        busy: false,
+        cc_balance: balance,
       };
       activeGames.set(userId, gameData);
 
@@ -192,10 +199,11 @@ function registerBlackjackHandlers(io, socket) {
         can_double:   true,
         can_split:    playerHand[0].rank === playerHand[1].rank,
         side_results: sideResults,
-        cc_balance:   deduct.rows[0].cc_balance,
+        cc_balance:   balance,
       });
 
     } catch (e) { console.error('[bj:deal]', e.message); socket.emit('blackjack:error', { message: 'Server error' }); }
+    finally { dealing.delete(userId); }
   });
 
   socket.on('blackjack:action', async ({ action }) => {
@@ -203,6 +211,12 @@ function registerBlackjackHandlers(io, socket) {
     const userId = socket.user.userId;
     const game   = activeGames.get(userId);
     if (!game || game.phase !== 'player') return;
+    // One action at a time per hand: double/split wait on the database, and an
+    // action landing in that gap (e.g. stand right after double) used to settle
+    // the hand a second time.
+    if (game.busy) return;
+    if (!allow(socket, 'bjAction', { max: 60, windowMs: 10000 })) return;
+    game.busy = true;
 
     const hand   = game.playerHands[game.activeHandIdx];
     const draw   = () => game.shoe[game.idx++];
@@ -237,13 +251,10 @@ function registerBlackjackHandlers(io, socket) {
       } else if (action === 'double') {
         if (hand.length !== 2) return;
         const extraAmt = game.handBets[game.activeHandIdx];
-        const extra = await query(
-          `UPDATE users SET cc_balance = cc_balance - $1 WHERE id = $2 AND cc_balance >= $1 RETURNING cc_balance`,
-          [extraAmt, userId]
-        );
-        if (extra.rows.length === 0) return socket.emit('blackjack:error', { message: 'Insufficient balance for double' });
+        const balance = await stakes.take({ query }, userId, 'blackjack', { cost: extraAmt, mode: 'add' });
+        if (balance === null) return socket.emit('blackjack:error', { message: 'Insufficient balance for double' });
         game.handBets[game.activeHandIdx] += extraAmt;
-        game.cc_balance = extra.rows[0].cc_balance;
+        game.cc_balance = balance;
         hand.push(draw());
         // a doubled hand gets exactly one card — move on to the next split hand, or settle
         if (game.activeHandIdx < game.playerHands.length - 1) {
@@ -256,13 +267,10 @@ function registerBlackjackHandlers(io, socket) {
       } else if (action === 'split') {
         if (hand.length !== 2 || hand[0].rank !== hand[1].rank || game.splitCount >= 2) return;
         // Deduct extra bet
-        const extra = await query(
-          `UPDATE users SET cc_balance = cc_balance - $1 WHERE id = $2 AND cc_balance >= $1 RETURNING cc_balance`,
-          [game.bet, userId]
-        );
-        if (extra.rows.length === 0) return socket.emit('blackjack:error', { message: 'Insufficient balance for split' });
+        const balance = await stakes.take({ query }, userId, 'blackjack', { cost: game.bet, mode: 'add' });
+        if (balance === null) return socket.emit('blackjack:error', { message: 'Insufficient balance for split' });
         game.handBets.splice(game.activeHandIdx + 1, 0, game.bet);
-        game.cc_balance = extra.rows[0].cc_balance;
+        game.cc_balance = balance;
         game.splitCount++;
         // Split the hand
         const newHand = [hand.pop()];
@@ -274,6 +282,8 @@ function registerBlackjackHandlers(io, socket) {
     } catch (e) {
       console.error('[bj:action]', e.message);
       socket.emit('blackjack:error', { message: 'Server error — please refresh your balance' });
+    } finally {
+      game.busy = false;
     }
   });
 }
@@ -294,6 +304,9 @@ function emitState(socket, game) {
 }
 
 async function settleGame(socket, game, reason) {
+  // Claim the hand before the first await so nothing can settle it twice.
+  if (game.phase === 'settling') return;
+  game.phase = 'settling';
   const { userId, seed, hash, nonce, dealerHand, playerHands } = game;
   const handBets = game.handBets || playerHands.map(() => game.bet);
   const sideBet = game.sideBet || 0, sidePayout = game.sidePayout || 0;
@@ -337,8 +350,9 @@ async function settleGame(socket, game, reason) {
   const handPayout = totalPayout;
   totalPayout += sidePayout;
 
-  const client = await getClient();
+  let client;
   try {
+    client = await getClient();
     await client.query('BEGIN');
     let finalBalance = game.cc_balance;
     if (handPayout > 0) {
@@ -348,6 +362,7 @@ async function settleGame(socket, game, reason) {
       );
       finalBalance = credit.rows[0].cc_balance;
     }
+    await stakes.close(client, userId, 'blackjack');
     await recordResult(client, {
       userId, game: 'blackjack', betAmount: totalBet, payoutAmount: totalPayout,
       seed, hash, nonce,
@@ -360,7 +375,6 @@ async function settleGame(socket, game, reason) {
       userId, game: 'blackjack', betAmount: totalBet, payoutAmount: totalPayout, ccBalanceAfter: finalBalance,
     });
     await client.query('COMMIT');
-    client.release();
 
     socket.emit('blackjack:result', {
       player_hands: results,
@@ -374,9 +388,13 @@ async function settleGame(socket, game, reason) {
     });
 
   } catch (e) {
-    await client.query('ROLLBACK');
-    client.release();
+    if (client) await client.query('ROLLBACK').catch(() => {});
     console.error('[bj:settle]', e.message);
+    // Nothing to pay back on a lost hand — the stake is gone either way.
+    if (handPayout === 0) await stakes.closeQuietly(userId, 'blackjack');
+    socket.emit('blackjack:error', { message: 'Server error while settling — check your balance and contact support if it looks wrong' });
+  } finally {
+    if (client) client.release();
   }
 }
 

@@ -41,13 +41,14 @@ router.get('/leaderboard', requireAuth, async (req, res) => {
   try {
     const badgeHolder = await currentBadgeHolder();
     const r = await query(
-      `SELECT u.id, u.username, u.cc_balance, ${EQUIPPED_COSMETICS_JSON} AS cosmetics
-       FROM users u
+      // Top 50 first (index on cc_balance), cosmetics only for those 50.
+      `WITH top AS (SELECT id, username, cc_balance FROM users ORDER BY cc_balance DESC LIMIT 50)
+       SELECT u.id, u.username, u.cc_balance, ${EQUIPPED_COSMETICS_JSON} AS cosmetics
+       FROM top u
        LEFT JOIN user_cosmetics uc     ON uc.user_id = u.id AND uc.is_equipped = TRUE
        LEFT JOIN cosmetics_catalog cc  ON cc.id = uc.cosmetic_id
-       GROUP BY u.id
-       ORDER BY u.cc_balance DESC
-       LIMIT 50`
+       GROUP BY u.id, u.username, u.cc_balance
+       ORDER BY u.cc_balance DESC`
     );
     const leaderboard = r.rows.map((row, i) => ({
       rank: i + 1,

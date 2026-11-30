@@ -1,12 +1,11 @@
 const router  = require('express').Router();
-const bcrypt  = require('bcryptjs');
+const password = require('./password');
 const jwt     = require('jsonwebtoken');
 const { v4: uuidv4 } = require('uuid');
 const { query } = require('../db');
 const { requireAuth } = require('./middleware');
 const limit = require('./rateLimit');
 
-const SALT_ROUNDS = 12;
 const JWT_EXPIRY  = '7d';
 
 // New usernames: letters, numbers and underscores only. They end up in other
@@ -32,9 +31,9 @@ router.post('/register', async (req, res) => {
     const ipKey = `signup:${limit.clientIp(req)}`;
     if (limit.count(ipKey, HOUR) >= SIGNUPS_PER_IP) return tooMany(res, ipKey, HOUR);
 
-    const { username, email, password } = req.body || {};
+    const { username, email, password: pw } = req.body || {};
 
-    if (typeof username !== 'string' || typeof email !== 'string' || typeof password !== 'string' || !username || !email || !password)
+    if (typeof username !== 'string' || typeof email !== 'string' || typeof pw !== 'string' || !username || !email || !pw)
       return res.status(400).json({ error: 'username, email and password are required' });
 
     if (!USERNAME_RE.test(username))
@@ -43,7 +42,7 @@ router.post('/register', async (req, res) => {
     if (email.length > 254 || !EMAIL_RE.test(email))
       return res.status(400).json({ error: 'That email doesn\'t look right' });
 
-    if (password.length < MIN_PASSWORD || password.length > 200)
+    if (pw.length < MIN_PASSWORD || pw.length > 200)
       return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD} characters` });
 
     const existing = await query(
@@ -53,7 +52,7 @@ router.post('/register', async (req, res) => {
     if (existing.rows.length > 0)
       return res.status(409).json({ error: 'Username or email already taken' });
 
-    const password_hash = await bcrypt.hash(password, SALT_ROUNDS);
+    const password_hash = await password.hash(pw);
 
     const result = await query(
       `INSERT INTO users (id, username, email, password_hash, cc_balance, a_balance)
@@ -96,9 +95,9 @@ router.post('/register', async (req, res) => {
 // ── POST /auth/login ──────────────────────────────────────────────────────────
 router.post('/login', async (req, res) => {
   try {
-    const { username, password } = req.body || {};
+    const { username, password: pw } = req.body || {};
 
-    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password)
+    if (typeof username !== 'string' || typeof pw !== 'string' || !username || !pw || pw.length > 200)
       return res.status(400).json({ error: 'username and password are required' });
 
     // Two limits: per IP (spraying many accounts) and per account (guessing one password).
@@ -117,7 +116,7 @@ router.post('/login', async (req, res) => {
     }
 
     const user = result.rows[0];
-    const valid = await bcrypt.compare(password, user.password_hash);
+    const { ok: valid, rehash } = await password.verify(pw, user.password_hash);
 
     if (!valid) {
       limit.hit(nameKey, MIN15);
@@ -128,7 +127,10 @@ router.post('/login', async (req, res) => {
     if (user.banned_at)
       return res.status(403).json({ error: user.ban_reason ? `This account is banned: ${user.ban_reason}` : 'This account is banned' });
 
-    await query('UPDATE users SET last_login_at = NOW() WHERE id = $1', [user.id]);
+    // Old bcrypt hash → move it to scrypt now that we know the password.
+    const newHash = rehash ? await password.hash(pw).catch(() => null) : null;
+    if (newHash) await query('UPDATE users SET last_login_at = NOW(), password_hash = $2 WHERE id = $1', [user.id, newHash]);
+    else await query('UPDATE users SET last_login_at = NOW() WHERE id = $1', [user.id]);
 
     const token = jwt.sign(
       { userId: user.id, username: user.username },

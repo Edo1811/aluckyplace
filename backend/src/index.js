@@ -6,7 +6,6 @@ const cors    = require('cors');
 const helmet  = require('helmet');
 
 const { query }             = require('./db');
-const { ping: redisPing }   = require('./redis');
 const { verifySocketToken } = require('./auth/middleware');
 const { loadBans, isBanned } = require('./admin/bans');
 
@@ -196,12 +195,34 @@ async function ensureSchema() {
     await query(`CREATE INDEX IF NOT EXISTS idx_pack_pulls_recent ON pack_pulls (pack_type, created_at DESC)`);
     console.log('[DB] Schema up to date ✓');
   } catch (err) { console.error('[DB] Schema upgrade failed:', err.message); }
+  // Own try: games can't take a stake without open_stakes, so an unrelated
+  // upgrade failing above must never skip this.
+  try {
+    // stakes taken for rounds that haven't settled yet (see economy/stakes.js)
+    await query(`CREATE TABLE IF NOT EXISTS open_stakes (
+      user_id    UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      game       VARCHAR(20) NOT NULL,
+      amount     BIGINT      NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (user_id, game)
+    )`);
+    // hot-path indexes (see migrations/008_perf.sql)
+    await query(`CREATE INDEX IF NOT EXISTS idx_users_cc_balance       ON users (cc_balance DESC)`);
+    await query(`CREATE INDEX IF NOT EXISTS idx_hall_of_fame_user_trig ON hall_of_fame (user_id, trigger)`);
+    await query(`CREATE INDEX IF NOT EXISTS idx_game_results_user_game ON game_results (user_id, game)`);
+    await query(`CREATE INDEX IF NOT EXISTS idx_donations_sender       ON donations (sender_id)`);
+    await query(`CREATE INDEX IF NOT EXISTS idx_donations_receiver     ON donations (receiver_id)`);
+  } catch (err) { console.error('[DB] open_stakes / index setup failed:', err.message); }
   // cosmetics round 2 catalog rows (see migrations/006_cosmetics_round2.sql).
   // Own try so a seeding problem can never block the schema upgrades above.
   try {
     const added = await require('./shop/catalog-round2').seedRound2Catalog(query);
     console.log(`[cosmetics] round 2 catalog: ${added} item(s) added`);
   } catch (err) { console.error('[cosmetics] Seeding round 2 catalog failed:', err.message); }
+  // Anything still in open_stakes was paid for by a round the previous process
+  // never finished (deploy/restart mid-round) — give it back before taking traffic.
+  try { const n = await require('./economy/stakes').refundAll(); if (n) console.log(`[stakes] refunded ${n} open stake(s) from before the restart`); }
+  catch (err) { console.error('[stakes] Refunding open stakes failed:', err.message); }
   await loadBans();
   try { const n = await require('./games/slots').loadMoodOverrides(); if (n) console.log(`[slots] ${n} mood override(s) loaded`); }
   catch (err) { console.error('[slots] Loading mood overrides failed:', err.message); }
@@ -212,8 +233,6 @@ ensureSchema().then(() => server.listen(PORT, async () => {
   console.log(`[server] Listening on port ${PORT}`);
   try { await query('SELECT 1'); console.log('[DB] Connected ✓'); }
   catch (err) { console.error('[DB] Connection failed:', err.message); }
-  try { const ok = await redisPing(); console.log('[Redis] Connected to Upstash', ok ? '✓' : '(unexpected)'); }
-  catch (err) { console.error('[Redis] Connection failed:', err.message); }
 
   // ── Phase 8 cron jobs ─────────────────────────────────────────────────────
   require('./jobs/weekly-badge').start();

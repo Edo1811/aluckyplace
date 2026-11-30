@@ -1,6 +1,8 @@
 const { generateSeed, deriveFloats, nextNonce, recordResult } = require('./provably-fair');
 const { getClient, query } = require('../db');
 const { recordSoloResult } = require('../progression');
+const stakes = require('../economy/stakes');
+const { allow } = require('../util/throttle');
 
 const GRID_SIZE = 25;
 const BOMB_COUNT = 5;
@@ -14,6 +16,9 @@ const MULTIPLIERS = [
 
 // Active games: userId -> gameState
 const activeGames = new Map();
+// Users whose mines:start is between "checked" and "board created" — a second
+// tap in that window is ignored instead of taking a second stake.
+const starting = new Set();
 
 function placeBombs(floats) {
   const positions = new Set();
@@ -30,6 +35,7 @@ function registerMinesHandlers(io, socket) {
     const userId = socket.user.userId;
     bet = Math.floor(Number(bet));
     if (!Number.isSafeInteger(bet) || bet < 10) return socket.emit('mines:error', { message: 'Minimum bet is 10 CC' });
+    if (starting.has(userId)) return;
     if (activeGames.has(userId)) {
       // Player left mid-round (navigated away / refreshed) — hand the board back instead of locking them out.
       const g = activeGames.get(userId);
@@ -39,12 +45,12 @@ function registerMinesHandlers(io, socket) {
       });
     }
 
+    if (!allow(socket, 'minesStart', { gapMs: 250, max: 40, windowMs: 10000 })) return;
+
+    starting.add(userId);
     try {
-      const deduct = await query(
-        `UPDATE users SET cc_balance = cc_balance - $1 WHERE id = $2 AND cc_balance >= $1 RETURNING cc_balance`,
-        [bet, userId]
-      );
-      if (deduct.rows.length === 0) return socket.emit('mines:error', { message: 'Insufficient balance' });
+      const balance = await stakes.take({ query }, userId, 'mines', { cost: bet });
+      if (balance === null) return socket.emit('mines:error', { message: 'Insufficient balance' });
 
       const { seed, hash } = generateSeed();
       const nonce  = await nextNonce(userId);
@@ -54,18 +60,19 @@ function registerMinesHandlers(io, socket) {
       activeGames.set(userId, {
         userId, bet, seed, hash, nonce, bombs,
         picks: 0, revealed: new Set(), phase: 'active',
-        cc_balance: deduct.rows[0].cc_balance,
+        cc_balance: balance,
       });
 
       socket.emit('mines:board', {
         game_id:     userId,
         hash,
-        cc_balance:  deduct.rows[0].cc_balance,
+        cc_balance:  balance,
         multiplier:  MULTIPLIERS[0],
         potential:   0,
       });
 
     } catch (e) { console.error('[mines:start]', e.message); socket.emit('mines:error', { message: 'Server error' }); }
+    finally { starting.delete(userId); }
   });
 
   socket.on('mines:pick', async ({ tile_index }) => {
@@ -74,8 +81,9 @@ function registerMinesHandlers(io, socket) {
     const game   = activeGames.get(userId);
     if (!game || game.phase !== 'active') return;
 
+    // Whole numbers only: 0.5, 1.5 … are never bombs and used to pay out.
     tile_index = Number(tile_index);
-    if (tile_index < 0 || tile_index >= GRID_SIZE) return;
+    if (!Number.isInteger(tile_index) || tile_index < 0 || tile_index >= GRID_SIZE) return;
     if (game.revealed.has(tile_index)) return;
 
     game.revealed.add(tile_index);
@@ -89,6 +97,7 @@ function registerMinesHandlers(io, socket) {
       try {
         client = await getClient();
         await client.query('BEGIN');
+        await stakes.close(client, game.userId, 'mines');
         await recordResult(client, {
           userId: game.userId, game: 'mines', betAmount: game.bet, payoutAmount: 0,
           seed: game.seed, hash: game.hash, nonce: game.nonce,
@@ -103,6 +112,7 @@ function registerMinesHandlers(io, socket) {
       } catch (e) {
         if (client) await client.query('ROLLBACK').catch(() => {});
         console.error('[mines:pick bomb]', e.message);
+        await stakes.closeQuietly(game.userId, 'mines'); // the loss stands even if the history write failed
       } finally {
         if (client) client.release();
       }
@@ -134,6 +144,7 @@ function registerMinesHandlers(io, socket) {
             `UPDATE users SET cc_balance = cc_balance + $1 WHERE id = $2 RETURNING cc_balance`,
             [potentialPayout, game.userId]
           );
+          await stakes.close(client, game.userId, 'mines');
           await recordResult(client, {
             userId: game.userId, game: 'mines', betAmount: game.bet, payoutAmount: potentialPayout,
             seed: game.seed, hash: game.hash, nonce: game.nonce,
@@ -186,6 +197,7 @@ function registerMinesHandlers(io, socket) {
         `UPDATE users SET cc_balance = cc_balance + $1 WHERE id = $2 RETURNING cc_balance`,
         [payout, game.userId]
       );
+      await stakes.close(client, game.userId, 'mines');
       await recordResult(client, {
         userId: game.userId, game: 'mines', betAmount: game.bet, payoutAmount: payout,
         seed: game.seed, hash: game.hash, nonce: game.nonce,

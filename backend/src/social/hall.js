@@ -12,6 +12,7 @@
 //         ('fell 50+ leaderboard positions in a day' deferred — needs rank snapshots)
 
 const MILESTONES = [100000, 250000, 500000];
+const milestoneCache = new Map();   // userId -> Set of milestones already in the hall
 const fmt = (n) => Number(n).toLocaleString('en-US');
 
 async function usernameOf(client, userId) {
@@ -45,7 +46,8 @@ async function insertHos(client, userId, trigger, { amount = null, game = null, 
 
 // ctx: { userId, game, net, balanceBefore, balanceAfter, streak? }
 async function checkHofTriggers(client, ctx) {
-  const { userId, game, net, balanceAfter, streak } = ctx;
+  const { userId, game, streak } = ctx;
+  const net = Number(ctx.net), balanceAfter = Number(ctx.balanceAfter);
   let name = null;
   const who = async () => (name ??= await usernameOf(client, userId));
 
@@ -65,28 +67,36 @@ async function checkHofTriggers(client, ctx) {
     });
   }
 
-  // Balance milestones — once each, ever (idempotent via NOT EXISTS)
-  for (const m of MILESTONES) {
-    if (balanceAfter >= m) {
-      const exists = await client.query(
-        `SELECT 1 FROM hall_of_fame
-         WHERE user_id = $1 AND trigger = 'balance_milestone'
-           AND (extra->>'milestone')::bigint = $2 LIMIT 1`,
-        [userId, m]
+  // Balance milestones — once each, ever. The set of milestones a player
+  // already has is cached (committed rows only), so someone sitting above 500k
+  // costs zero queries per game instead of three.
+  const due = MILESTONES.filter((m) => balanceAfter >= m);
+  if (due.length) {
+    let have = milestoneCache.get(userId);
+    if (!have || due.some((m) => !have.has(m))) {
+      const r = await client.query(
+        `SELECT DISTINCT (extra->>'milestone')::bigint AS m FROM hall_of_fame
+         WHERE user_id = $1 AND trigger = 'balance_milestone'`,
+        [userId]
       );
-      if (!exists.rows.length) {
-        await insertHof(client, userId, 'balance_milestone', {
-          amount: m, extra: { milestone: m },
-          story: `${await who()} crossed ${fmt(m)} CC.`,
-        });
-      }
+      have = new Set(r.rows.map((x) => Number(x.m)));
+      if (milestoneCache.size > 20000) milestoneCache.clear();
+      milestoneCache.set(userId, have);
+    }
+    for (const m of due) {
+      if (have.has(m)) continue;
+      await insertHof(client, userId, 'balance_milestone', {
+        amount: m, extra: { milestone: m },
+        story: `${await who()} crossed ${fmt(m)} CC.`,
+      });
     }
   }
 }
 
 // ctx: { userId, game, net, balanceBefore, balanceAfter }
 async function checkHosTriggers(client, ctx) {
-  const { userId, game, net, balanceBefore, balanceAfter } = ctx;
+  const { userId, game } = ctx;
+  const net = Number(ctx.net), balanceBefore = Number(ctx.balanceBefore), balanceAfter = Number(ctx.balanceAfter);
   let name = null;
   const who = async () => (name ??= await usernameOf(client, userId));
 

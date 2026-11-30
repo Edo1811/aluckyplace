@@ -31,6 +31,9 @@ const EMOJI_GLYPHS = {
   emoji_bolt_set: 2, emoji_dragon_set: 2, emoji_phoenix_set: 2, emoji_cosmic_set: 2,
 };
 
+// Open sockets per user, so closing one of two tabs doesn't show you offline.
+const openSockets = new Map();
+
 async function postChat(io, guildId, msg) {
   const key = `guild:chat:${guildId}`;
   await redis.lpush(key, JSON.stringify(msg));
@@ -53,7 +56,8 @@ function registerGuildHandlers(io, socket) {
   if (!socket.user) return;
   const { userId, username } = socket.user;
 
-  // Mark online (best-effort; guild member lists read presence:{id})
+  // Mark online (guild member lists read presence:{id})
+  openSockets.set(userId, (openSockets.get(userId) || 0) + 1);
   redis.set(`presence:${userId}`, '1').catch(() => {});
 
   socket.on('guild:enter', async () => {
@@ -126,6 +130,9 @@ function registerGuildHandlers(io, socket) {
   });
 
   socket.on('disconnect', () => {
+    const left = (openSockets.get(userId) || 1) - 1;
+    if (left > 0) return openSockets.set(userId, left); // still online in another tab
+    openSockets.delete(userId);
     redis.del(`presence:${userId}`).catch(() => {});
     if (socket.data && socket.data.guildId) {
       io.to(`guild:${socket.data.guildId}`).emit('guild:member:online', { user_id: userId, online: false });
